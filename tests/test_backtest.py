@@ -3,7 +3,7 @@ import pandas as pd
 import pytest
 
 import backtest
-import load
+import download
 from backtest import parse_params, run_backtest
 
 NAN = np.nan
@@ -14,6 +14,7 @@ def series(values, start="2020-01-01"):
 
 
 # ---- run_backtest: fill timing and returns ----
+
 
 def test_buy_executes_at_next_day_close():
     close = series([100, 100, 110, 121, 121])
@@ -89,12 +90,29 @@ def test_volatility_and_sharpe():
     close = series(100 * np.cumprod([1.0] + [1 + r for r in rets]))
     sig = series([1.0] + [NAN] * len(rets))
     r = run_backtest(close, sig)
+    # Annualized with the series' own frequency: business days -> about 261 observations a year
+    per_year = len(rets) / ((close.index[-1] - close.index[0]).days / 365.25)
+    assert 255 < per_year < 265
     b_daily = pd.Series(rets)
-    assert r["buy_hold_vol_%"] == pytest.approx(b_daily.std() * np.sqrt(252) * 100)
-    assert r["buy_hold_sharpe"] == pytest.approx(b_daily.mean() / b_daily.std() * np.sqrt(252))
+    assert r["buy_hold_vol_%"] == pytest.approx(b_daily.std() * np.sqrt(per_year) * 100)
+    assert r["buy_hold_sharpe"] == pytest.approx(b_daily.mean() / b_daily.std() * np.sqrt(per_year))
     # The strategy is flat on day 1 (fills at day 1's close), then fully invested
     s_daily = pd.Series([0.0] + rets[1:])
-    assert r["strategy_vol_%"] == pytest.approx(s_daily.std() * np.sqrt(252) * 100)
+    assert r["strategy_vol_%"] == pytest.approx(s_daily.std() * np.sqrt(per_year) * 100)
+
+
+def test_annualization_follows_data_frequency():
+    # Same daily returns, but one series trades every calendar day and the other only on weekdays
+    rng = np.random.default_rng(5)
+    rets = rng.normal(0, 0.01, 400)
+    px = 100 * np.cumprod(1 + rets)
+    daily = pd.Series(px, index=pd.date_range("2020-01-01", periods=400))
+    weekdays = pd.Series(px, index=pd.bdate_range("2020-01-01", periods=400))
+    sig = [1.0] + [NAN] * 399
+    r_daily = run_backtest(daily, pd.Series(sig, index=daily.index))
+    r_week = run_backtest(weekdays, pd.Series(sig, index=weekdays.index))
+    # More observations per year -> larger annualized volatility for the same daily moves
+    assert r_daily["buy_hold_vol_%"] / r_week["buy_hold_vol_%"] == pytest.approx(np.sqrt(365.25 / 261), rel=0.02)
 
 
 def test_always_flat_has_zero_vol_and_no_sharpe():
@@ -131,6 +149,7 @@ def test_missing_prices_are_dropped():
 
 # ---- parse_params ----
 
+
 def test_parse_params_overrides_and_casts_types():
     defaults = {"window": 150, "band": 0.01, "days": 3}
     p = parse_params(["window=200", "band=0.02"], defaults)
@@ -150,6 +169,7 @@ def test_parse_params_unknown_key():
 
 # ---- end to end with a fake data directory ----
 
+
 @pytest.fixture
 def fake_data(tmp_path, monkeypatch):
     rng = np.random.default_rng(42)
@@ -168,14 +188,16 @@ def fake_data(tmp_path, monkeypatch):
             "status": ["ok", "ok", "ok", "error: x"],
         }
     ).to_csv(tmp_path / "manifest.csv", index=False)
-    monkeypatch.setattr(backtest, "DATA_DIR", tmp_path)
-    monkeypatch.setattr(load, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(download, "DATA_DIR", tmp_path)
     return tmp_path
 
 
 def test_pick_tickers_skips_failed_downloads(fake_data):
     assert backtest.pick_tickers(None, None) == [
-        ("etfs", "AAA", "Fund A"), ("indices", "^BBB", "Index B"), ("etfs", "SHORT", "Short history")]
+        ("etfs", "AAA", "Fund A"),
+        ("indices", "^BBB", "Index B"),
+        ("etfs", "SHORT", "Short history"),
+    ]
     assert backtest.pick_tickers(["indices"], None) == [("indices", "^BBB", "Index B")]
     assert backtest.pick_tickers(None, ["AAA"]) == [("etfs", "AAA", "Fund A")]
 
@@ -189,8 +211,18 @@ def test_main_runs_all_and_writes_csv(fake_data, tmp_path, capsys):
     assert list(res["ticker"]) == ["AAA", "^BBB"]
     assert list(res["name"]) == ["Fund A", "Index B"]
     assert "Fund A" in text
-    for col in ["strategy_%", "buy_hold_%", "strategy_cagr_%", "strategy_mdd_%", "strategy_vol_%",
-                "buy_hold_vol_%", "strategy_sharpe", "buy_hold_sharpe", "trades", "beat_bh"]:
+    for col in [
+        "strategy_%",
+        "buy_hold_%",
+        "strategy_cagr_%",
+        "strategy_mdd_%",
+        "strategy_vol_%",
+        "buy_hold_vol_%",
+        "strategy_sharpe",
+        "buy_hold_sharpe",
+        "trades",
+        "beat_bh",
+    ]:
         assert col in res.columns
 
 
@@ -211,6 +243,7 @@ def test_main_unknown_strategy():
 
 
 # ---- evaluation window (--start / --end) ----
+
 
 def test_window_uses_warmed_up_signals_and_starts_in_position():
     close = series([100, 100, 110, 121, 121, 133.1])

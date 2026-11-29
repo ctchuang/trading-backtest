@@ -16,6 +16,7 @@ Each strategy is a module (e.g. strategies/sma_band.py) that provides:
 To add a strategy: copy sma_band.py to a new file, edit it, and run the
 backtest with --strategy <file name>.
 """
+
 from __future__ import annotations
 
 import importlib

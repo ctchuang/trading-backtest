@@ -1,3 +1,6 @@
+import sys
+import types
+
 import pandas as pd
 import pytest
 
@@ -58,7 +61,7 @@ def test_download_retries_empty_results(tmp_path, monkeypatch):
     monkeypatch.setattr(download.time, "sleep", lambda s: None)
     good = pd.DataFrame({"close": [1.0, 2.0], "adj_close": [1.0, 2.0]}, index=pd.to_datetime(["2020-01-01", "2020-01-02"]))
     results = iter([pd.DataFrame(columns=["close", "adj_close"]), good])
-    manifest = download.download({"etfs": {"AAA": "Fund A"}}, None, None, fetch=lambda t, s, e: next(results), pause=0)
+    manifest = download.download({"etfs": {"AAA": "Fund A"}}, None, None, fetcher=lambda t, s, e: next(results), pause=0)
     assert manifest.loc[0, "status"] == "ok"
     assert manifest.loc[0, "rows"] == 2
     assert (tmp_path / "etfs" / "AAA.csv").exists()
@@ -81,3 +84,82 @@ def test_clean_keeps_real_crashes():
     # A sharp drop and partial rebound (like EWT in Nov 2026) is kept as well
     volatile = [88.7, 84.0, 74.8, 88.2, 84.6]
     assert list(download.clean(prices(volatile))["close"]) == volatile
+
+
+# ---- date windows ----
+
+
+def test_clean_trims_to_inclusive_window():
+    df = download.clean(prices([1.0, 2.0, 3.0, 4.0, 5.0]), "2020-01-02", "2020-01-06")
+    assert list(df["close"]) == [2.0, 3.0, 4.0]  # 2020-01-02 .. 2020-01-06 (a Monday), both ends included
+
+
+def test_fetch_yahoo_end_is_inclusive(monkeypatch):
+    seen = {}
+
+    class FakeTicker:
+        def __init__(self, ticker):
+            pass
+
+        def history(self, **kwargs):
+            seen.update(kwargs)
+            return pd.DataFrame()
+
+    monkeypatch.setitem(sys.modules, "yfinance", types.SimpleNamespace(Ticker=FakeTicker))
+    download.fetch_yahoo("SPY", "2020-01-01", "2020-12-31")
+    assert seen["start"] == "2020-01-01" and seen["end"] == "2021-01-01"  # Yahoo's end is exclusive
+    seen.clear()
+    download.fetch_yahoo("SPY", None, "2020-12-31")
+    assert seen["period"] == "max"  # the tail is trimmed by clean()
+
+
+# ---- main(): partial runs, end-only runs, pruning ----
+
+
+@pytest.fixture
+def fake_env(tmp_path, monkeypatch):
+    """data/ in a temp dir, a two-category config and a fake data source."""
+    monkeypatch.setattr(download, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(download.time, "sleep", lambda s: None)
+    cfg = tmp_path / "tickers.yaml"
+    cfg.write_text("etfs:\n  AAA: Fund A\n  BBB: Fund B\nfx:\n  CCC=X: Pair C\n")
+    idx = pd.bdate_range("2020-01-01", periods=10)
+    monkeypatch.setattr(
+        download, "fetch", lambda t, s, e: pd.DataFrame({"close": range(1, 11), "adj_close": range(1, 11)}, index=idx, dtype=float)
+    )
+    return tmp_path, cfg
+
+
+def test_partial_run_keeps_other_tickers(fake_env):
+    tmp_path, cfg = fake_env
+    assert download.main(["--config", str(cfg)]) == 0
+    assert download.main(["--config", str(cfg), "--tickers", "AAA"]) == 0
+    data = tmp_path / "data"
+    assert list(pd.read_csv(data / "closes_etfs.csv", index_col=0).columns) == ["AAA", "BBB"]
+    assert set(pd.read_csv(data / "manifest.csv")["ticker"]) == {"AAA", "BBB", "CCC=X"}
+
+
+def test_end_without_start_trims_the_tail(fake_env):
+    tmp_path, cfg = fake_env
+    assert download.main(["--config", str(cfg), "--end", "2020-01-07"]) == 0
+    df = pd.read_csv(tmp_path / "data" / "etfs" / "AAA.csv", index_col="date", parse_dates=True)
+    assert df.index[-1] == pd.Timestamp("2020-01-07")
+
+
+def test_full_run_removes_tickers_dropped_from_config(fake_env):
+    tmp_path, cfg = fake_env
+    assert download.main(["--config", str(cfg)]) == 0
+    cfg.write_text("etfs:\n  AAA: Fund A\n")
+    assert download.main(["--config", str(cfg)]) == 0
+    data = tmp_path / "data"
+    assert (data / "etfs" / "AAA.csv").exists()
+    assert not (data / "etfs" / "BBB.csv").exists()
+    assert not (data / "fx" / "CCC_X.csv").exists()
+    assert not (data / "closes_fx.csv").exists()
+    assert list(pd.read_csv(data / "closes_etfs.csv", index_col=0).columns) == ["AAA"]
+
+
+def test_spike_filter_keeps_first_and_last_rows():
+    # Edge rows have only one neighbour, so a bad first/last print is NOT removed (documented limitation)
+    df = download.clean(prices([1.8, 30.0, 30.1, 30.2, 1.8]))
+    assert list(df["close"]) == [1.8, 30.0, 30.1, 30.2, 1.8]

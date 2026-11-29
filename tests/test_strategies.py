@@ -12,6 +12,7 @@ def series(values, start="2020-01-01"):
 
 # ---- strategy registry ----
 
+
 def test_available_lists_sma_band():
     assert "sma_band" in strategies.available()
 
@@ -52,6 +53,7 @@ def test_strategy_output_values(name):
 
 
 # ---- sma_band ----
+
 
 def test_sma_band_defaults():
     assert sma_band.PARAMS == {"window": 150, "band": 0.01, "days": 3}

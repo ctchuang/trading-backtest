@@ -1,24 +1,27 @@
 # trading-backtest
 
-Rule-based trading backtests: simulate trading rules on historical **daily closing prices** (US stocks, ETFs, indices, FX, commodities), see how much each rule makes or loses over the full history, and compare it with buy-and-hold. All equity data includes reinvested dividends. No real orders are placed.
+Rule-based trading backtests: simulate trading rules on historical **daily closing prices** (US stocks, ETFs, indices, FX, commodities), see how much each rule makes or loses, and compare it with buy-and-hold. All equity data includes reinvested dividends. No real orders are placed.
 
 ```bash
-uv sync                  # install dependencies (including pytest)
-uv run download.py       # 1. download data into data/
-uv run backtest.py       # 2. backtest the default strategy on every ticker
-uv run pytest            # run the tests
+uv sync                                                # install dependencies (including dev tools)
+uv run download.py                                     # 1. download data into data/
+uv run backtest.py --start 2007-01-01 --out results.csv   # 2. backtest every ticker over 2007 to today
+uv run report.py results.csv --readme README.md        # 3. refresh the result tables in this README
+uv run pytest                                          # run the tests
 ```
 
 ## Project layout
 
 | Path | Purpose |
 |---|---|
-| `tickers.yaml` | Tickers to download |
+| `tickers.yaml` | Tickers to download, with full names |
 | `download.py` | Downloads daily closes (Yahoo Finance, China Securities Index) |
 | `load.py` | Reads downloaded data |
 | `backtest.py` | Backtest runner |
 | `strategies/` | Trading strategies, one file per strategy |
-| `tests/` | Tests (pytest) |
+| `report.py` | Turns a results CSV into Markdown tables (used for this README) |
+| `tests/` | Tests (pytest, synthetic data only) |
+| `.github/workflows/test.yml` | CI: lint, format check and tests on every push |
 | `data/` | Downloaded data (not in git) |
 
 ## Installation
@@ -29,13 +32,30 @@ Requires [uv](https://docs.astral.sh/uv/) (`brew install uv` or `curl -LsSf http
 uv sync
 ```
 
+## What is covered
+
+57 tickers in `tickers.yaml`:
+
+| Asset class | Count | Tickers |
+|---|---|---|
+| Individual stocks | 12 | All US: AAPL, MSFT, NVDA, AMZN, GOOGL, META, BRK-B, JPM, XOM, JNJ, KO, WMT |
+| Equity ETFs | 11 | US 5 (SPY, QQQ, DIA, IWM, VNQ REITs); Taiwan EWT, Japan EWJ, Hong Kong EWH, UK EWU; multi-country EFA (developed ex-US), EEM (emerging markets) |
+| Equity indices (total return) | 4 | US 2 (`^SP500TR`, `^RUTTR`); Germany `^GDAXI`; China `csindex:H00016` (SSE 50) |
+| Volatility index | 1 | `^VIX` (US) |
+| Bond ETFs | 2 | US Treasuries: TLT (20+ years), IEF (7–10 years) |
+| Commodity ETFs | 4 | GLD (gold), SLV (silver), USO (crude oil), DBA (agriculture) |
+| Commodity futures | 14 | Metals 4 (gold, silver, copper, platinum); energy 3 (WTI, Brent, natural gas); grains 3 (corn, wheat, soybeans); softs 3 (coffee, sugar, cocoa); livestock 1 (live cattle) |
+| FX | 9 | 8 currencies against the US dollar (EUR, GBP, AUD, JPY, TWD, CNY, CHF, CAD) and the US Dollar Index (DXY) |
+
+Equity exposure by country: **US** 19 (12 stocks, 5 ETFs, 2 indices), **Taiwan**, **Japan**, **Hong Kong**, **UK**, **Germany** and **China** 1 each, plus 2 multi-country ETFs.
+
 ## Downloading data
 
 ```bash
-uv run download.py                          # all tickers, full history
-uv run download.py --category fx commodities
-uv run download.py --tickers AAPL GC=F csindex:H00016
-uv run download.py --start 2000-01-01
+uv run download.py                                  # all tickers, full history
+uv run download.py --category fx commodities        # some categories only
+uv run download.py --tickers AAPL GC=F csindex:H00016   # some tickers only
+uv run download.py --start 2000-01-01 --end 2020-12-31  # date range, both ends inclusive
 ```
 
 The ticker list lives in `tickers.yaml` as `symbol: full name`; edit it to add or remove tickers. The full name is shown in backtest output. The data source is chosen by the symbol prefix:
@@ -53,13 +73,16 @@ Output goes to `data/` (ignored by git):
 | `data/closes_<category>.csv` | Wide table of `adj_close` for every ticker in the category |
 | `data/manifest.csv` | Row count, first/last date and status for each ticker |
 
-In file names, `^` becomes `IDX_`, and `=` and `:` become `_` (e.g. `^SP500TR` → `IDX_SP500TR.csv`, `GC=F` → `GC_F.csv`, `csindex:H00016` → `csindex_H00016.csv`).
+- A **partial run** (`--category` / `--tickers`) updates only those tickers; everything else in `data/` is kept, and the wide tables and manifest are rebuilt from all files.
+- A **full run** makes `data/` match `tickers.yaml`: files of tickers no longer listed are removed.
+- In file names, `^` becomes `IDX_`, and `=` and `:` become `_` (e.g. `^SP500TR` → `IDX_SP500TR.csv`, `GC=F` → `GC_F.csv`, `csindex:H00016` → `csindex_H00016.csv`).
 
 Loading:
 
 ```python
 from load import load_close, load_category
-spy = load_close("SPY")            # adj_close by default
+
+spy = load_close("SPY")  # adj_close by default
 gold = load_close("GC=F", adjusted=False)
 fx = load_category("fx")
 ```
@@ -72,7 +95,7 @@ fx = load_category("fx")
   - Total-return indices have shorter histories than their price versions (e.g. `^SP500TR` starts in 1988, `^GSPC` in 1927).
 - Yahoo Finance is free but unofficial; it occasionally changes format, rate-limits or returns empty data. Downloads retry errors and empty results; failed tickers are listed in `manifest.csv`.
 - The China Securities Index API can be slow (tens of seconds per request).
-- **Bad prints are removed**: a close that jumps more than 20% away from both neighbouring days and then snaps back (neighbours within 5% of each other) is dropped as a data error, e.g. `TWD=X` 29.25 → 1.8 → 30.11 on 2011-10-25 and `^RUTTR` -26% / +33% on 2015-10-20. Real crashes that do not bounce straight back are kept.
+- **Bad prints are removed**: a close that jumps more than 20% away from both neighbouring days and then snaps back (neighbours within 5% of each other) is dropped as a data error, e.g. `TWD=X` 29.25 → 1.8 → 30.11 on 2011-10-25 and `^RUTTR` -26% / +33% on 2015-10-20. Real crashes that do not bounce straight back are kept. The first and last day of a series cannot be checked this way (they have only one neighbour), so a bad print on the latest day stays until the next download.
 - **FX is spot only**: interest-rate carry (the FX equivalent of dividends) is not included.
 - **Commodities are continuous futures contracts** (`GC=F` etc.). Prices can jump at rollover and are not spot prices. For long-run spot prices consider FRED (e.g. `DCOILWTICO` for crude oil).
 - **Survivorship bias**: free sources only cover companies that are still listed; delisted stocks are missing.
@@ -99,9 +122,9 @@ uv run backtest.py --out results.csv                # save results to CSV
 - Long or flat only: no shorting, no leverage; always all in or all out.
 - Zero trading costs and no slippage; cash earns no interest while flat.
 - Buy-and-hold is measured over the **same period** as the strategy: by default from the strategy's first signal (once indicators have warmed up) to the last day, so each ticker uses its own history.
-- With `--start` / `--end`, **every ticker is measured over the same window**, so results from different markets cover the same market period. Signals are still computed on the full history (indicators are warmed up at `--start`), and a position already held at `--start` counts as bought at that day's close. Tickers whose data does not cover the whole window are skipped and listed in the output.
+- With `--start` / `--end` (both inclusive), **every ticker is measured over the same window**, so results from different markets cover the same market period. Signals are still computed on the full history (indicators are warmed up at `--start`), and a position already held at `--start` counts as bought at that day's close. Tickers whose data does not cover the whole window are skipped and listed in the output.
 - Tickers with too little data to produce any signal are skipped.
-- Volatility and Sharpe use daily returns annualized with 252 trading days. While flat, the strategy's daily return is 0, which lowers its volatility.
+- Volatility and Sharpe are annualized with each ticker's own number of observations per year (about 252 for US markets, 260 for FX, 243 for China), so markets with different trading calendars are comparable. While flat, the strategy's daily return is 0, which lowers its volatility.
 
 ### Output columns
 
@@ -112,7 +135,7 @@ uv run backtest.py --out results.csv                # save results to CSV
 | `strategy_%`, `buy_hold_%` | Total return (%) |
 | `strategy_cagr_%`, `buy_hold_cagr_%` | Annualized return (%) |
 | `strategy_mdd_%`, `buy_hold_mdd_%` | Maximum drawdown (%): the largest peak-to-trough fall in equity |
-| `strategy_vol_%`, `buy_hold_vol_%` | Annualized volatility (%): standard deviation of daily returns × √252 |
+| `strategy_vol_%`, `buy_hold_vol_%` | Annualized volatility (%): standard deviation of daily returns × √(observations per year) |
 | `strategy_sharpe`, `buy_hold_sharpe` | Sharpe ratio: annualized mean daily return ÷ annualized volatility, 0% risk-free rate; higher means more return per unit of risk |
 | `trades` | Number of trades (buys and sells each count once) |
 | `in_market_%` | Share of time holding a position |
@@ -127,9 +150,19 @@ A summary is printed at the end: how many tickers were profitable and beat buy-a
 
 ### Example results: `sma_band` (default parameters), 2007–2026
 
-`uv run backtest.py --start 2007-01-01`, with data through 2026-11-27. **Every ticker is measured over the same window**, from the first trading day of 2007 to the last day of data, so all results come from the same market period (the 2008 financial crisis, the 2020 COVID crash, the 2022 rate hikes and the bull markets in between). Signals use the full history, so the 150-day SMA is already warmed up on 2007-01-01. `META`, `DBA` and `BZ=F` are excluded because their data does not cover the whole window; the other 54 tickers are included. **All equity results include reinvested dividends** (see "Data source and caveats"). Zero costs, long only.
+**Every ticker is measured over the same window**, from the first trading day of 2007 to the latest data, so all results come from the same market period (the 2008 financial crisis, the 2020 COVID crash, the 2022 rate hikes and the bull markets in between). Signals use the full history, so the 150-day SMA is already warmed up on 2007-01-01. **All equity results include reinvested dividends** (see "Data source and caveats"). Zero costs, long only.
 
-Each metric cell shows **strategy / buy-and-hold**.
+The tables and key numbers below are generated; refresh them with:
+
+```bash
+uv run backtest.py --start 2007-01-01 --out results.csv
+uv run report.py results.csv --readme README.md
+```
+
+<!-- report:start -->
+_Generated by `report.py` from 54 tickers, evaluated 2007-01-01 to 2026-11-29. Each metric cell shows **strategy / buy-and-hold**._
+
+54 tickers are included; not included because their data does not cover the window: `META`, `DBA`, `BZ=F`.
 
 **By category** (medians):
 
@@ -137,10 +170,10 @@ Each metric cell shows **strategy / buy-and-hold**.
 |---|---|---|---|---|---|---|---|---|---|
 | US stocks | 11 | 11 | 1 | 10.0% / 13.5% | -40% / -61% | 20% / 28% | 0.62 / 0.68 | 5 | 72% |
 | ETFs | 16 | 16 | 3 | 3.7% / 5.1% | -33% / -60% | 15% / 23% | 0.33 / 0.33 | 7 | 65% |
-| Total-return indices | 5 | 4 | 1 | 3.8% / 6.9% | -36% / -59% | 16% / 25% | 0.32 / 0.43 | 2 | 69% |
+| Total-return indices | 5 | 4 | 1 | 3.8% / 6.9% | -36% / -59% | 16% / 25% | 0.33 / 0.43 | 2 | 69% |
 | FX | 9 | 6 | 5 | 0.4% / -0.8% | -22% / -39% | 7% / 10% | 0.10 / -0.01 | 5 | 51% |
 | Commodity futures | 13 | 7 | 1 | 1.1% / 3.3% | -73% / -72% | 23% / 32% | 0.15 / 0.26 | 2 | 51% |
-| **All** | **54** | **44** | **11** | **3.1% / 4.7%** | **-36% / -59%** | **16% / 24%** | **0.30 / 0.33** | **21** |  |
+| **All** | **54** | **44** | **11** | **3.1% / 4.7%** | **-36% / -59%** | **16% / 24%** | **0.30 / 0.33** | **21** | **61%** |
 
 **Selected tickers**:
 
@@ -150,10 +183,10 @@ Each metric cell shows **strategy / buy-and-hold**.
 | `QQQ` | Invesco QQQ Trust (Nasdaq-100) | +604% / +1,659% | 10.3% / 15.5% | -32% / -53% | 16% / 22% | 0.68 / 0.76 | 48 |  |
 | `^SP500TR` | S&P 500 Total Return Index | +356% / +651% | 7.9% / 10.7% | -23% / -55% | 12% / 20% | 0.68 / 0.61 | 42 |  |
 | `^RUTTR` | Russell 2000 Total Return Index | +111% / +358% | 3.8% / 7.9% | -36% / -59% | 16% / 25% | 0.32 / 0.43 | 64 |  |
-| `^GDAXI` | DAX Performance Index (Germany, total return) | +103% / +281% | 3.6% / 6.9% | -33% / -55% | 14% / 21% | 0.32 / 0.42 | 63 |  |
-| `csindex:H00016` | SSE 50 Total Return Index (Shanghai) | +369% / +154% | 8.1% / 4.8% | -42% / -72% | 18% / 25% | 0.55 / 0.32 | 46 | ✅ |
+| `^GDAXI` | DAX Performance Index (Germany, total return) | +103% / +281% | 3.6% / 6.9% | -33% / -55% | 14% / 21% | 0.33 / 0.42 | 63 |  |
+| `csindex:H00016` | SSE 50 Total Return Index (Shanghai) | +369% / +154% | 8.1% / 4.8% | -42% / -72% | 17% / 25% | 0.54 / 0.31 | 46 | ✅ |
 | `EWT` | iShares MSCI Taiwan ETF | +372% / +546% | 8.1% / 9.8% | -31% / -63% | 19% / 26% | 0.51 / 0.49 | 54 |  |
-| `EWJ` | iShares MSCI Japan ETF | +26% / +120% | 1.2% / 4.0% | -28% / -54% | 13% / 21% | 0.15 / 0.30 | 54 |  |
+| `EWJ` | iShares MSCI Japan ETF | +26% / +120% | 1.2% / 4.0% | -28% / -54% | 13% / 21% | 0.15 / 0.29 | 54 |  |
 | `EWH` | iShares MSCI Hong Kong ETF | +104% / +160% | 3.7% / 4.9% | -28% / -64% | 15% / 24% | 0.31 / 0.32 | 59 |  |
 | `AAPL` | Apple Inc. | +6,283% / +14,216% | 23.2% / 28.3% | -42% / -61% | 24% / 31% | 0.98 / 0.96 | 43 |  |
 | `NVDA` | NVIDIA Corporation | +28,756% / +27,260% | 32.9% / 32.6% | -52% / -85% | 37% / 49% | 0.95 / 0.82 | 52 | ✅ |
@@ -163,17 +196,24 @@ Each metric cell shows **strategy / buy-and-hold**.
 | `USO` | United States Oil Fund | +83% / -65% | 3.1% / -5.2% | -71% / -98% | 23% / 38% | 0.25 / 0.05 | 59 | ✅ |
 | `EURUSD=X` | Euro / US Dollar | +6% / -17% | 0.3% / -0.9% | -22% / -40% | 7% / 11% | 0.07 / -0.03 | 38 | ✅ |
 
-**Observations**:
+**Key numbers**:
 
-- **Returns mostly trail buy-and-hold**: only 11 of 54 tickers beat it, and the median CAGR is 3.1% vs 4.7%. Assets with long uptrends lag the most (AMZN's CAGR is 10.1 points lower, MSFT's 6.2), because after selling the strategy often misses the early part of the rebound.
-- **Risk is clearly lower**: volatility is lower than buy-and-hold for all 54 tickers (median 16% vs 24%), and max drawdown is smaller for 45 of 54. The S&P 500 total return's max drawdown drops from -55% to -23%, mostly by being out of the market for much of the 2008 crash.
-- **Risk-adjusted, it depends on the market**: the strategy has the higher Sharpe ratio on 21 of 54 tickers (median 0.30 vs 0.33). Among the 15 equity ETFs and total-return indices it wins on 6: US large caps (`^SP500TR` 0.68 vs 0.61, `SPY`, `DIA`), emerging markets (`EEM`), Taiwan (`EWT`) and the SSE 50; it loses on US small caps, the Nasdaq-100, Japan, the UK and Germany. It also wins on 5 of 9 FX pairs.
-- **Most useful in sideways or falling markets**: the winners are mostly markets without a long one-way uptrend, such as the SSE 50 (8.1% vs 4.8% CAGR, with dividends), crude oil (`USO`, `CL=F`) and most FX pairs.
-- **Dividends matter for the comparison**: the strategy is out of the market about a third of the time and misses those dividends. An earlier version used the price-only Taiwan Weighted Index, where the strategy appeared to beat buy-and-hold; with dividends included, Taiwan (`EWT`) trails buy-and-hold (8.1% vs 9.8% CAGR here).
-- Commodity futures are distorted by rollover jumps, and `^VIX` cannot be traded directly (the strategy loses 100%); treat both as reference only.
+- Beat buy-and-hold on total return: **11 of 54**; median CAGR 3.1% vs 4.7%.
+- Lower volatility: **54 of 54** (median 16% vs 24%); smaller max drawdown: **45 of 54** (median -36% vs -59%).
+- Higher Sharpe ratio: **21 of 54** (median 0.30 vs 0.33).
+- Largest CAGR shortfall vs buy-and-hold (percentage points): `^VIX` -47.5, `AMZN` -10.1, `WMT` -8.9.
+- Largest CAGR advantage: `USO` +8.2, `csindex:H00016` +3.3, `CL=F` +2.7.
+<!-- report:end -->
+
+**Observations** (written by hand; see the tables above for the current numbers):
+
+- **Returns mostly trail buy-and-hold.** Assets with long uptrends lag the most (large US stocks such as AMZN and MSFT), because after selling the strategy often misses the early part of the rebound.
+- **Risk is clearly lower.** Volatility is lower for every ticker and max drawdown for most; for the S&P 500 the strategy was out of the market for much of the 2008 crash.
+- **Risk-adjusted, it depends on the market.** The Sharpe ratio is higher for US large caps (`^SP500TR`, `SPY`), emerging markets, Taiwan, the SSE 50 and most FX pairs, but lower for US small caps, the Nasdaq-100, Japan, the UK, Germany, most individual stocks and most commodity futures, where whipsaws cost more than the volatility saved.
+- **Most useful in sideways or falling markets**, such as the SSE 50, crude oil and most FX pairs.
+- **Dividends matter for the comparison.** The strategy is out of the market about a third of the time and misses those dividends. An earlier version used the price-only Taiwan Weighted Index, where the strategy appeared to beat buy-and-hold; with dividends included, Taiwan (`EWT`) trails buy-and-hold.
+- Commodity futures are distorted by rollover jumps, and `^VIX` cannot be traded directly; treat both as reference only.
 - None of this includes **trading costs or taxes**; real results would be worse, especially for tickers with many trades.
-
-To reproduce: `uv run backtest.py --start 2007-01-01 --out results.csv` (numbers change as the data is updated).
 
 ### Adding a strategy
 
@@ -184,7 +224,7 @@ import numpy as np
 import pandas as pd
 
 DESCRIPTION = "One-line description"
-PARAMS = {"window": 50}          # default parameters; override with --param window=100
+PARAMS = {"window": 50}  # default parameters; override with --param window=100
 
 
 def signals(close: pd.Series, window: int = 50) -> pd.Series:
@@ -203,20 +243,32 @@ Then run `uv run backtest.py --strategy my_rule`. `backtest.py` handles fill tim
 ### Caveats when reading results
 
 - The zero-cost assumption flatters strategies that trade often; be careful with tickers that have many trades.
+- Cash earns no interest while the strategy is flat, which understates the strategy (see TODO).
+- Only one parameter set has been tested, so the results may depend on that choice (see TODO).
+- **Hindsight in the ticker list**: the stocks were picked in 2026 and include today's winners (NVDA, AAPL, MSFT). An investor in 2007 could not have known to buy them, so their buy-and-hold results flatter buy-and-hold.
 - Continuous futures contracts jump at rollover, which can create false signals.
 - Indices such as `^VIX` cannot be bought directly; treat their results as reference only.
 - Individual stocks carry survivorship bias (see "Data source and caveats" above).
 
-## Tests
+## Tests and development
 
 ```bash
-uv run pytest
+uv run pytest               # tests
+uv run ruff check .         # lint
+uv run ruff format .        # format
 ```
 
-The tests use synthetic data only: no network access and no downloaded data needed.
+The tests use synthetic data only: no network access and no downloaded data needed. CI (`.github/workflows/test.yml`) runs the lint, format check and tests on every push to `main` and on pull requests.
 
 - `tests/test_strategies.py`: for **every** strategy in `strategies/`, checks the interface, that outputs are only 1/0/NaN, and that there is no look-ahead; plus hand-computed cases for `sma_band`.
-- `tests/test_backtest.py`: fill timing (t+1 close), returns, max drawdown, volatility and Sharpe, zero costs, the `--start`/`--end` evaluation window, parameter parsing, and an end-to-end run of the whole command against a fake `data/` directory.
-- `tests/test_download.py`: China Securities Index parsing (with a fake API response), data-source dispatch by prefix, file names, retrying empty downloads, and removal of one-day bad prints.
+- `tests/test_backtest.py`: fill timing (t+1 close), returns, max drawdown, volatility and Sharpe (including per-market annualization), zero costs, the `--start`/`--end` evaluation window, parameter parsing, and an end-to-end run of the whole command against a fake `data/` directory.
+- `tests/test_download.py`: China Securities Index parsing (with a fake API response), data-source dispatch by prefix, file names, inclusive date ranges, retrying empty downloads, partial runs keeping other tickers, removal of tickers dropped from `tickers.yaml`, and removal of one-day bad prints.
+- `tests/test_load.py`: loading adjusted and raw closes, symbol-to-file mapping, missing and ambiguous tickers, wide tables.
+- `tests/test_report.py`: the generated tables and key numbers, and rewriting only the marked block of the README.
 
 After adding a strategy, run `uv run pytest`; the generic checks cover the new strategy automatically.
+
+## TODO
+
+- **Interest on cash while flat**: the strategy is out of the market about a third of the time and currently earns 0% then. Use the 13-week US Treasury bill yield (`^IRX` on Yahoo Finance) as the return on cash, and use it as the risk-free rate in the Sharpe ratio. This matters most after 2022, when T-bill yields were 4–5%.
+- **Parameter sweep**: results so far use a single parameter set (150-day SMA, 1% band, 3 days). Add a command that runs a grid (e.g. window 50/100/150/200, band 0/1%/2%, days 1/3/5) over the same window and reports how stable the conclusions are, to avoid reading too much into one lucky or unlucky choice.

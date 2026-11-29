@@ -3,6 +3,7 @@ close above SMA * (1 + band) for N consecutive days -> buy;
 close below SMA * (1 - band) for N consecutive days -> sell (go flat, no shorting).
 Defaults: 150-day SMA, 1% band, 3 consecutive days.
 """
+
 from __future__ import annotations
 
 import numpy as np

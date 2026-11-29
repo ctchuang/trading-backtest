@@ -9,6 +9,8 @@
 - Download data: `uv run download.py`; load it with `load.py`. The ticker list is in `tickers.yaml` (`symbol: full name`; `csindex:` prefix = China Securities Index, otherwise Yahoo).
 - Equity results must include reinvested dividends: `adj_close` for stocks/ETFs, total-return indices only (no price-only indices).
 - Backtest: `uv run backtest.py --strategy <name>`; strategies live in `strategies/` (interface in `strategies/__init__.py`).
-- Tests: `uv run pytest` (`tests/`, synthetic data only). Run them after changing the backtester or a strategy.
+- Tests: `uv run pytest` (`tests/`, synthetic data only); lint/format: `uv run ruff check .` and `uv run ruff format .`. CI runs all three, so run them before committing.
+- README result tables are generated: `uv run backtest.py --start 2007-01-01 --out results.csv` then `uv run report.py results.csv --readme README.md` (rewrites only the block between the report markers). Do not hand-edit numbers inside that block; keep hand-written observations free of numbers that go stale.
+- Open ideas are tracked in the README's TODO section.
 - Everything written into the repo (docs, comments, docstrings, CLI output, config descriptions) must be in English, no Chinese.
 - The user chats in Traditional Chinese; reply to them in Traditional Chinese.

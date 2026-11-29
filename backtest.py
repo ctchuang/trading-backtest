@@ -1,10 +1,10 @@
-"""Backtest a trading strategy over the full history (strategies live in strategies/).
+"""Backtest a trading strategy on every downloaded ticker (strategies live in strategies/).
 
 Usage:
     uv run backtest.py                                   # default strategy sma_band, all downloaded tickers
     uv run backtest.py --strategy sma_band --category etfs indices
     uv run backtest.py --tickers SPY QQQ EWT
-    uv run backtest.py --start 2003-01-01                # only measure performance from 2003 on
+    uv run backtest.py --start 2007-01-01                # same window for every ticker: 2007 to the latest data
     uv run backtest.py --param window=200 --param band=0.02
     uv run backtest.py --list                            # list strategies
     uv run backtest.py --out results.csv                 # save results
@@ -21,9 +21,11 @@ Rules:
     - With --start/--end every ticker is measured over the same window: tickers
       whose data (after indicator warm-up) does not cover the whole window are
       skipped, so all results come from the same market period.
-    - Volatility and Sharpe are annualized from daily returns with 252 trading
-      days per year; Sharpe assumes a 0% risk-free rate.
+    - Volatility and Sharpe are annualized with each ticker's own number of
+      observations per year (about 252 for US stocks, 260 for FX, 243 for China);
+      Sharpe assumes a 0% risk-free rate.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -32,12 +34,11 @@ import sys
 import numpy as np
 import pandas as pd
 
+import download
 import strategies
-from download import DATA_DIR
 from load import load_close
 
-TRADING_DAYS = 252
-WINDOW_SLACK_DAYS = 7   # allowed gap between the requested window and the first/last trading day
+WINDOW_SLACK_DAYS = 7  # allowed gap between the requested window and the first/last trading day
 
 
 def run_backtest(close: pd.Series, sig: pd.Series, start=None, end=None) -> dict | None:
@@ -48,8 +49,8 @@ def run_backtest(close: pd.Series, sig: pd.Series, start=None, end=None) -> dict
     if end is not None:
         close = close.loc[:end]
     sig = sig.reindex(close.index)
-    target = sig.ffill().fillna(0.0)          # desired position after day t's close
-    pos = target.shift(1).fillna(0.0)          # actual position held after the fill at day t's close
+    target = sig.ffill().fillna(0.0)  # desired position after day t's close
+    pos = target.shift(1).fillna(0.0)  # actual position held after the fill at day t's close
     ret = close.pct_change().fillna(0.0)
     strat_ret = pos.shift(1).fillna(0.0) * ret  # day t's return comes from the position held at day t-1's close
 
@@ -65,7 +66,7 @@ def run_backtest(close: pd.Series, sig: pd.Series, start=None, end=None) -> dict
         return None
     start = period.index[0]
     sr = strat_ret.loc[start:].copy()
-    sr.iloc[0] = 0.0                           # both curves start at the first day's close
+    sr.iloc[0] = 0.0  # both curves start at the first day's close
     equity = (1 + sr).cumprod()
     bh = period / period.iloc[0]
 
@@ -80,14 +81,17 @@ def run_backtest(close: pd.Series, sig: pd.Series, start=None, end=None) -> dict
     def mdd(x):
         return (x / x.cummax() - 1).min()
 
+    # annualize with this ticker's own data frequency (trading calendars differ by market)
+    per_year = (len(period) - 1) / years if years > 0 else np.nan
+
     def vol(daily):
-        return daily.std() * np.sqrt(TRADING_DAYS)
+        return daily.std() * np.sqrt(per_year)
 
     def sharpe(daily):
         sd = daily.std()
-        return daily.mean() / sd * np.sqrt(TRADING_DAYS) if sd > 0 else np.nan
+        return daily.mean() / sd * np.sqrt(per_year) if sd > 0 else np.nan
 
-    s_daily = sr.iloc[1:]                     # daily returns inside the period
+    s_daily = sr.iloc[1:]  # daily returns inside the period
     b_daily = period.pct_change().iloc[1:]
 
     return {
@@ -104,7 +108,7 @@ def run_backtest(close: pd.Series, sig: pd.Series, start=None, end=None) -> dict
         "buy_hold_vol_%": vol(b_daily) * 100,
         "strategy_sharpe": sharpe(s_daily),
         "buy_hold_sharpe": sharpe(b_daily),
-        "trades": trades,                      # buys and sells each count once
+        "trades": trades,  # buys and sells each count once
         "in_market_%": in_window.mean() * 100,
         "holding_now": bool(pos.iloc[-1]),
     }
@@ -122,7 +126,7 @@ def covers_window(result: dict, start, end) -> bool:
 
 def pick_tickers(categories, tickers) -> list[tuple[str, str, str]]:
     """Return (category, ticker, full name) for every successfully downloaded ticker."""
-    manifest = pd.read_csv(DATA_DIR / "manifest.csv")
+    manifest = pd.read_csv(download.DATA_DIR / "manifest.csv")
     manifest = manifest[manifest["status"] == "ok"]
     if categories:
         manifest = manifest[manifest["category"].isin(categories)]
@@ -145,13 +149,17 @@ def parse_params(items: list[str], defaults: dict) -> dict:
 
 
 def main(argv=None) -> int:
-    p = argparse.ArgumentParser(description="Backtest a trading strategy over the full history")
+    p = argparse.ArgumentParser(description="Backtest a trading strategy on every downloaded ticker")
     p.add_argument("--strategy", default="sma_band", help="module name under strategies/")
     p.add_argument("--param", action="append", help="override a strategy parameter, e.g. --param window=200")
     p.add_argument("--category", nargs="*", help="only these categories")
     p.add_argument("--tickers", nargs="*", help="only these tickers")
-    p.add_argument("--start", help="evaluate performance from this date, YYYY-MM-DD (default: first signal)")
-    p.add_argument("--end", help="evaluate performance up to this date, YYYY-MM-DD (default: last day)")
+    p.add_argument(
+        "--start",
+        help="evaluate every ticker from this date, YYYY-MM-DD, inclusive; tickers without data covering it are skipped "
+        "(default: each ticker's first signal)",
+    )
+    p.add_argument("--end", help="evaluate every ticker up to this date, YYYY-MM-DD, inclusive (default: last day)")
     p.add_argument("--out", help="save results to CSV")
     p.add_argument("--list", action="store_true", help="list available strategies")
     args = p.parse_args(argv)
