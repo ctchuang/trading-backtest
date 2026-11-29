@@ -3,7 +3,8 @@
 Usage:
     uv run backtest.py                                   # default strategy sma_band, all downloaded tickers
     uv run backtest.py --strategy sma_band --category etfs indices
-    uv run backtest.py --tickers SPY QQQ ^TWII
+    uv run backtest.py --tickers SPY QQQ EWT
+    uv run backtest.py --start 2003-01-01                # only measure performance from 2003 on
     uv run backtest.py --param window=200 --param band=0.02
     uv run backtest.py --list                            # list strategies
     uv run backtest.py --out results.csv                 # save results
@@ -13,7 +14,13 @@ Rules:
     - A signal after day t's close is filled at the close of trading day t+1.
     - Long or flat only, zero trading costs, no interest on cash.
     - Buy-and-hold is measured over the same period as the strategy: from the
-      strategy's first signal to the last day.
+      strategy's first signal (or --start, whichever is later) to the last day
+      (or --end).
+    - Signals are always computed on the full history, so indicators are warmed
+      up at --start; a position held at --start counts as bought at that close.
+    - With --start/--end every ticker is measured over the same window: tickers
+      whose data (after indicator warm-up) does not cover the whole window are
+      skipped, so all results come from the same market period.
     - Volatility and Sharpe are annualized from daily returns with 252 trading
       days per year; Sharpe assumes a 0% risk-free rate.
 """
@@ -26,32 +33,46 @@ import numpy as np
 import pandas as pd
 
 import strategies
-
-TRADING_DAYS = 252
 from download import DATA_DIR
 from load import load_close
 
+TRADING_DAYS = 252
+WINDOW_SLACK_DAYS = 7   # allowed gap between the requested window and the first/last trading day
 
-def run_backtest(close: pd.Series, sig: pd.Series) -> dict:
-    """close: closing prices; sig: strategy signals (1/0/NaN). Returns performance metrics."""
+
+def run_backtest(close: pd.Series, sig: pd.Series, start=None, end=None) -> dict | None:
+    """close: closing prices; sig: strategy signals (1/0/NaN) computed on the full history.
+    start/end: optional evaluation window. Returns performance metrics, or None if the
+    window contains fewer than two days after the first signal."""
     close = close.dropna()
+    if end is not None:
+        close = close.loc[:end]
     sig = sig.reindex(close.index)
     target = sig.ffill().fillna(0.0)          # desired position after day t's close
     pos = target.shift(1).fillna(0.0)          # actual position held after the fill at day t's close
     ret = close.pct_change().fillna(0.0)
     strat_ret = pos.shift(1).fillna(0.0) * ret  # day t's return comes from the position held at day t-1's close
 
-    # Comparison period starts at the first signal (skip indicator warm-up so buy-and-hold is compared fairly)
-    start = sig.first_valid_index()
-    if start is None:
-        start = close.index[0]
-    period = close.loc[start:]
-    sr = strat_ret.loc[start:]
+    # Comparison period starts at the first signal (skip indicator warm-up so buy-and-hold is
+    # compared fairly), or at the requested start date if that is later.
+    first = sig.first_valid_index()
+    if first is None:
+        first = close.index[0]
+    if start is not None:
+        first = max(first, pd.Timestamp(start))
+    period = close.loc[first:]
+    if len(period) < 2:
+        return None
+    start = period.index[0]
+    sr = strat_ret.loc[start:].copy()
+    sr.iloc[0] = 0.0                           # both curves start at the first day's close
     equity = (1 + sr).cumprod()
     bh = period / period.iloc[0]
 
     years = (period.index[-1] - period.index[0]).days / 365.25
-    trades = int((pos.loc[start:].diff().abs() > 0).sum())
+    in_window = pos.loc[start:]
+    # a position already held at the start counts as one buy at that close
+    trades = int((in_window.diff().abs() > 0).sum()) + int(in_window.iloc[0] != 0)
 
     def cagr(x):
         return x.iloc[-1] ** (1 / years) - 1 if years > 0 and x.iloc[-1] > 0 else np.nan
@@ -84,12 +105,23 @@ def run_backtest(close: pd.Series, sig: pd.Series) -> dict:
         "strategy_sharpe": sharpe(s_daily),
         "buy_hold_sharpe": sharpe(b_daily),
         "trades": trades,                      # buys and sells each count once
-        "in_market_%": pos.loc[start:].mean() * 100,
+        "in_market_%": in_window.mean() * 100,
         "holding_now": bool(pos.iloc[-1]),
     }
 
 
-def pick_tickers(categories, tickers) -> list[tuple[str, str]]:
+def covers_window(result: dict, start, end) -> bool:
+    """True if the evaluated period spans the requested --start/--end window."""
+    slack = pd.Timedelta(days=WINDOW_SLACK_DAYS)
+    if start is not None and pd.Timestamp(result["start"]) > pd.Timestamp(start) + slack:
+        return False
+    if end is not None and pd.Timestamp(result["end"]) < pd.Timestamp(end) - slack:
+        return False
+    return True
+
+
+def pick_tickers(categories, tickers) -> list[tuple[str, str, str]]:
+    """Return (category, ticker, full name) for every successfully downloaded ticker."""
     manifest = pd.read_csv(DATA_DIR / "manifest.csv")
     manifest = manifest[manifest["status"] == "ok"]
     if categories:
@@ -99,7 +131,7 @@ def pick_tickers(categories, tickers) -> list[tuple[str, str]]:
         missing = set(tickers) - set(manifest["ticker"])
         if missing:
             print(f"Warning: no data for {sorted(missing)}; run `uv run download.py --tickers ...` first", file=sys.stderr)
-    return list(manifest[["category", "ticker"]].itertuples(index=False, name=None))
+    return list(manifest[["category", "ticker", "description"]].itertuples(index=False, name=None))
 
 
 def parse_params(items: list[str], defaults: dict) -> dict:
@@ -118,6 +150,8 @@ def main(argv=None) -> int:
     p.add_argument("--param", action="append", help="override a strategy parameter, e.g. --param window=200")
     p.add_argument("--category", nargs="*", help="only these categories")
     p.add_argument("--tickers", nargs="*", help="only these tickers")
+    p.add_argument("--start", help="evaluate performance from this date, YYYY-MM-DD (default: first signal)")
+    p.add_argument("--end", help="evaluate performance up to this date, YYYY-MM-DD (default: last day)")
     p.add_argument("--out", help="save results to CSV")
     p.add_argument("--list", action="store_true", help="list available strategies")
     args = p.parse_args(argv)
@@ -130,16 +164,24 @@ def main(argv=None) -> int:
     strat = strategies.get(args.strategy)
     params = parse_params(args.param, strat.PARAMS)
     print(f"Strategy: {args.strategy}  params: {params}")
-    print(f"Description: {strat.DESCRIPTION}\n")
+    print(f"Description: {strat.DESCRIPTION}")
+    print(f"Period: {args.start or 'first signal'} ~ {args.end or 'last day'}\n")
 
     rows = []
-    for cat, ticker in pick_tickers(args.category, args.tickers):
+    for cat, ticker, name in pick_tickers(args.category, args.tickers):
         close = load_close(ticker).dropna()
         sig = strat.signals(close, **params)
         if sig.notna().sum() == 0:
             print(f"Skipping {ticker}: not enough data, no signals")
             continue
-        rows.append({"category": cat, "ticker": ticker, **run_backtest(close, sig)})
+        result = run_backtest(close, sig, args.start, args.end)
+        if result is None:
+            print(f"Skipping {ticker}: no data in the requested period")
+            continue
+        if not covers_window(result, args.start, args.end):
+            print(f"Skipping {ticker}: history only covers {result['start']} ~ {result['end']}, not the whole period")
+            continue
+        rows.append({"category": cat, "ticker": ticker, "name": name, **result})
 
     if not rows:
         print("No tickers to backtest")

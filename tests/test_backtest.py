@@ -39,10 +39,12 @@ def test_sell_executes_at_next_day_close():
 
 def test_signal_on_last_day_is_not_traded():
     close = series([100, 110, 120])
-    sig = series([NAN, NAN, 1])
+    sig = series([0, NAN, 1])
     r = run_backtest(close, sig)
     assert r["strategy_%"] == pytest.approx(0.0)
     assert r["trades"] == 0
+    # a single signal on the very last day leaves nothing to measure
+    assert run_backtest(close, series([NAN, NAN, 1])) is None
 
 
 def test_always_flat_earns_zero():
@@ -162,6 +164,7 @@ def fake_data(tmp_path, monkeypatch):
         {
             "category": ["etfs", "indices", "etfs", "fx"],
             "ticker": ["AAA", "^BBB", "SHORT", "BAD"],
+            "description": ["Fund A", "Index B", "Short history", "Broken"],
             "status": ["ok", "ok", "ok", "error: x"],
         }
     ).to_csv(tmp_path / "manifest.csv", index=False)
@@ -171,9 +174,10 @@ def fake_data(tmp_path, monkeypatch):
 
 
 def test_pick_tickers_skips_failed_downloads(fake_data):
-    assert backtest.pick_tickers(None, None) == [("etfs", "AAA"), ("indices", "^BBB"), ("etfs", "SHORT")]
-    assert backtest.pick_tickers(["indices"], None) == [("indices", "^BBB")]
-    assert backtest.pick_tickers(None, ["AAA"]) == [("etfs", "AAA")]
+    assert backtest.pick_tickers(None, None) == [
+        ("etfs", "AAA", "Fund A"), ("indices", "^BBB", "Index B"), ("etfs", "SHORT", "Short history")]
+    assert backtest.pick_tickers(["indices"], None) == [("indices", "^BBB", "Index B")]
+    assert backtest.pick_tickers(None, ["AAA"]) == [("etfs", "AAA", "Fund A")]
 
 
 def test_main_runs_all_and_writes_csv(fake_data, tmp_path, capsys):
@@ -183,6 +187,8 @@ def test_main_runs_all_and_writes_csv(fake_data, tmp_path, capsys):
     assert "Skipping SHORT" in text  # shorter than SMA150
     res = pd.read_csv(out)
     assert list(res["ticker"]) == ["AAA", "^BBB"]
+    assert list(res["name"]) == ["Fund A", "Index B"]
+    assert "Fund A" in text
     for col in ["strategy_%", "buy_hold_%", "strategy_cagr_%", "strategy_mdd_%", "strategy_vol_%",
                 "buy_hold_vol_%", "strategy_sharpe", "buy_hold_sharpe", "trades", "beat_bh"]:
         assert col in res.columns
@@ -202,3 +208,48 @@ def test_main_list(capsys):
 def test_main_unknown_strategy():
     with pytest.raises(ValueError):
         backtest.main(["--strategy", "nope"])
+
+
+# ---- evaluation window (--start / --end) ----
+
+def test_window_uses_warmed_up_signals_and_starts_in_position():
+    close = series([100, 100, 110, 121, 121, 133.1])
+    sig = series([1, NAN, NAN, NAN, NAN, NAN])  # long since day 1
+    r = run_backtest(close, sig, start=close.index[3])
+    # Already long at the window start: counted as one buy at day 3's close (121) -> 133.1
+    assert r["start"] == close.index[3].date()
+    assert r["strategy_%"] == pytest.approx(10.0)
+    assert r["buy_hold_%"] == pytest.approx(10.0)
+    assert r["trades"] == 1
+
+
+def test_window_end_cuts_data():
+    close = series([100, 100, 110, 121, 50])
+    sig = series([1, NAN, NAN, NAN, NAN])
+    r = run_backtest(close, sig, end=close.index[3])
+    assert r["end"] == close.index[3].date()
+    assert r["strategy_%"] == pytest.approx(21.0)  # bought at 100 on day 1, the crash on day 4 is outside
+
+
+def test_window_without_data_returns_none():
+    close = series([100, 110, 120])
+    assert run_backtest(close, series([1, NAN, NAN]), start="2030-01-01") is None
+
+
+def test_covers_window():
+    r = {"start": pd.Timestamp("2003-01-02").date(), "end": pd.Timestamp("2026-11-27").date()}
+    assert backtest.covers_window(r, "2003-01-01", None)
+    assert backtest.covers_window(r, "2003-01-01", "2026-11-30")
+    late = {**r, "start": pd.Timestamp("2004-08-18").date()}
+    assert not backtest.covers_window(late, "2003-01-01", None)
+    assert backtest.covers_window(late, None, None)
+
+
+def test_main_skips_tickers_that_do_not_cover_the_window(fake_data, tmp_path, capsys):
+    out = tmp_path / "res.csv"
+    # fake data starts 2010-01-01; SMA150 warm-up ends around 2010-08
+    assert backtest.main(["--start", "2010-03-01", "--out", str(out)]) == 1
+    assert "not the whole period" in capsys.readouterr().out
+    assert backtest.main(["--start", "2010-09-01", "--out", str(out)]) == 0
+    res = pd.read_csv(out)
+    assert set(res["start"]) == {"2010-09-01"}

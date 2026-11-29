@@ -1,72 +1,78 @@
-# Tickers to download (Yahoo Finance symbols).
-# Edit this file to add or remove tickers. Format: symbol: description
+# Tickers to download. Format: symbol: full name (shown in backtest output).
+#
+# Data sources, chosen by symbol prefix:
+#   (no prefix)  Yahoo Finance, e.g. SPY, ^SP500TR, GC=F
+#   csindex:     China Securities Index Co. (www.csindex.com.cn), e.g. csindex:H00016
+#
+# Every equity series here includes reinvested dividends:
+#   - stocks and ETFs use Yahoo's adj_close (dividend- and split-adjusted)
+#   - indices are total-return indices (price-only indices are not used)
 us_stocks:
-  AAPL: Apple
-  MSFT: Microsoft
-  NVDA: NVIDIA
-  AMZN: Amazon
-  GOOGL: Alphabet
-  META: Meta
-  BRK-B: Berkshire Hathaway B
-  JPM: JPMorgan Chase
-  XOM: Exxon Mobil
+  AAPL: Apple Inc.
+  MSFT: Microsoft Corporation
+  NVDA: NVIDIA Corporation
+  AMZN: Amazon.com Inc.
+  GOOGL: Alphabet Inc. (Class A)
+  META: Meta Platforms Inc.
+  BRK-B: Berkshire Hathaway Inc. (Class B)
+  JPM: JPMorgan Chase & Co.
+  XOM: Exxon Mobil Corporation
   JNJ: Johnson & Johnson
-  KO: Coca-Cola
-  WMT: Walmart
+  KO: The Coca-Cola Company
+  WMT: Walmart Inc.
 
 etfs:
-  SPY: S&P 500
-  QQQ: Nasdaq-100
-  DIA: Dow Jones 30
-  IWM: Russell 2000
-  EFA: Developed markets ex-US
-  EEM: Emerging markets
-  EWT: Taiwan
-  TLT: US Treasuries 20+ years
-  IEF: US Treasuries 7-10 years
-  GLD: Gold
-  SLV: Silver
-  USO: Crude oil
-  DBA: Agriculture
-  VNQ: US real estate REITs
+  SPY: SPDR S&P 500 ETF Trust
+  QQQ: Invesco QQQ Trust (Nasdaq-100)
+  DIA: SPDR Dow Jones Industrial Average ETF Trust
+  IWM: iShares Russell 2000 ETF
+  EFA: iShares MSCI EAFE ETF (developed markets ex-US)
+  EEM: iShares MSCI Emerging Markets ETF
+  EWT: iShares MSCI Taiwan ETF
+  EWJ: iShares MSCI Japan ETF
+  EWH: iShares MSCI Hong Kong ETF
+  EWU: iShares MSCI United Kingdom ETF
+  TLT: iShares 20+ Year Treasury Bond ETF
+  IEF: iShares 7-10 Year Treasury Bond ETF
+  GLD: SPDR Gold Shares
+  SLV: iShares Silver Trust
+  USO: United States Oil Fund
+  DBA: Invesco DB Agriculture Fund
+  VNQ: Vanguard Real Estate ETF (US REITs)
 
+# Total-return indices only (dividends reinvested). No dividends apply to ^VIX.
 indices:
-  ^GSPC: S&P 500 Index
-  ^DJI: Dow Jones Industrial Average
-  ^IXIC: Nasdaq Composite
-  ^RUT: Russell 2000 Index
+  ^SP500TR: S&P 500 Total Return Index
+  ^RUTTR: Russell 2000 Total Return Index
+  ^GDAXI: DAX Performance Index (Germany, total return)
+  csindex:H00016: SSE 50 Total Return Index (Shanghai)
   ^VIX: CBOE Volatility Index
-  ^TWII: Taiwan Weighted Index
-  ^N225: Nikkei 225
-  ^HSI: Hang Seng Index
-  ^FTSE: FTSE 100
-  ^GDAXI: DAX
-  000001.SS: Shanghai Composite
 
+# Spot exchange rates; interest-rate carry is not included.
 fx:
-  EURUSD=X: EUR/USD
-  GBPUSD=X: GBP/USD
-  AUDUSD=X: AUD/USD
-  JPY=X: USD/JPY
-  TWD=X: USD/TWD
-  CNY=X: USD/CNY
-  CHF=X: USD/CHF
-  CAD=X: USD/CAD
+  EURUSD=X: Euro / US Dollar
+  GBPUSD=X: British Pound / US Dollar
+  AUDUSD=X: Australian Dollar / US Dollar
+  JPY=X: US Dollar / Japanese Yen
+  TWD=X: US Dollar / New Taiwan Dollar
+  CNY=X: US Dollar / Chinese Yuan
+  CHF=X: US Dollar / Swiss Franc
+  CAD=X: US Dollar / Canadian Dollar
   DX-Y.NYB: US Dollar Index (DXY)
 
-# Commodities are continuous front-month futures; prices jump at rollover and are not spot prices
+# Continuous front-month futures; prices jump at rollover and are not spot prices.
 commodities:
-  GC=F: Gold
-  SI=F: Silver
-  HG=F: Copper
-  PL=F: Platinum
-  CL=F: WTI crude oil
-  BZ=F: Brent crude oil
-  NG=F: Natural gas
-  ZC=F: Corn
-  ZW=F: Wheat
-  ZS=F: Soybeans
-  KC=F: Coffee
-  SB=F: Sugar
-  CC=F: Cocoa
-  LE=F: Live cattle
+  GC=F: Gold Futures (COMEX)
+  SI=F: Silver Futures (COMEX)
+  HG=F: Copper Futures (COMEX)
+  PL=F: Platinum Futures (NYMEX)
+  CL=F: WTI Crude Oil Futures (NYMEX)
+  BZ=F: Brent Crude Oil Futures (NYMEX)
+  NG=F: Natural Gas Futures (NYMEX)
+  ZC=F: Corn Futures (CBOT)
+  ZW=F: Wheat Futures (CBOT)
+  ZS=F: Soybean Futures (CBOT)
+  KC=F: Coffee Futures (ICE)
+  SB=F: Sugar No. 11 Futures (ICE)
+  CC=F: Cocoa Futures (ICE)
+  LE=F: Live Cattle Futures (CME)

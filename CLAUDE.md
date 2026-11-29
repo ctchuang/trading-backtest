@@ -6,7 +6,8 @@
 - Example rule: buy when the close is above the 150-day SMA for 3 consecutive days, sell when it is below for 3 consecutive days. Rules will change, so keep them easy to swap in the backtester.
 - Use `adj_close` for stocks/ETFs; fill at the **next trading day's close** after a signal; compare against buy-and-hold.
 - Use uv for packages and running (`uv add`, `uv run`); do not use pip.
-- Download data: `uv run download.py`; load it with `load.py`. The ticker list is in `tickers.yaml`.
+- Download data: `uv run download.py`; load it with `load.py`. The ticker list is in `tickers.yaml` (`symbol: full name`; `csindex:` prefix = China Securities Index, otherwise Yahoo).
+- Equity results must include reinvested dividends: `adj_close` for stocks/ETFs, total-return indices only (no price-only indices).
 - Backtest: `uv run backtest.py --strategy <name>`; strategies live in `strategies/` (interface in `strategies/__init__.py`).
 - Tests: `uv run pytest` (`tests/`, synthetic data only). Run them after changing the backtester or a strategy.
 - Everything written into the repo (docs, comments, docstrings, CLI output, config descriptions) must be in English, no Chinese.

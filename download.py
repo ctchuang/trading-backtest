@@ -1,4 +1,8 @@
-"""Download daily closing prices (Yahoo Finance via yfinance).
+"""Download daily closing prices.
+
+Sources (chosen by the symbol prefix in tickers.yaml):
+    (no prefix)  Yahoo Finance via yfinance
+    csindex:     China Securities Index Co., e.g. csindex:H00016
 
 Usage:
     uv run download.py                       # every ticker in tickers.yaml
@@ -14,7 +18,9 @@ Output:
 from __future__ import annotations
 
 import argparse
+import json
 import sys
+import urllib.request
 import time
 from pathlib import Path
 
@@ -32,8 +38,8 @@ def load_tickers(path: Path) -> dict[str, dict[str, str]]:
 
 
 def safe_name(ticker: str) -> str:
-    """Turn a ticker into a safe file name (^GSPC -> IDX_GSPC, GC=F -> GC_F)."""
-    return ticker.replace("^", "IDX_").replace("=", "_").replace("/", "_")
+    """Turn a ticker into a safe file name (^GSPC -> IDX_GSPC, GC=F -> GC_F, csindex:H00016 -> csindex_H00016)."""
+    return ticker.replace("^", "IDX_").replace("=", "_").replace("/", "_").replace(":", "_")
 
 
 def fetch_yahoo(ticker: str, start: str | None, end: str | None) -> pd.DataFrame:
@@ -65,14 +71,62 @@ def fetch_yahoo(ticker: str, start: str | None, end: str | None) -> pd.DataFrame
     return df
 
 
+CSINDEX_URL = "https://www.csindex.com.cn/csindex-home/perf/index-perf?indexCode={code}&startDate={start}&endDate={end}"
+
+
+def http_get_json(url: str, timeout: float = 120) -> dict:
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.load(resp)
+
+
+def fetch_csindex(code: str, start: str | None, end: str | None, get_json=http_get_json) -> pd.DataFrame:
+    """CSI index levels (e.g. H00016, SSE 50 Total Return). close == adj_close."""
+    start_s = (start or "1990-01-01").replace("-", "")
+    end_s = (end or pd.Timestamp.today().strftime("%Y-%m-%d")).replace("-", "")
+    payload = get_json(CSINDEX_URL.format(code=code, start=start_s, end=end_s))
+    rows = payload.get("data") or []
+    if not rows:
+        return pd.DataFrame(columns=["close", "adj_close"])
+    df = pd.DataFrame(
+        {"close": [r["close"] for r in rows]},
+        index=pd.DatetimeIndex(pd.to_datetime([r["tradeDate"] for r in rows], format="%Y%m%d"), name="date"),
+    ).sort_index()
+    # The API puts a placeholder row (e.g. 1990-01-01) far before the real start; drop it.
+    while len(df) > 1 and (df.index[1] - df.index[0]).days > 365:
+        df = df.iloc[1:]
+    df["close"] = df["close"].astype(float)
+    df["adj_close"] = df["close"]
+    return df
+
+
+def fetch(ticker: str, start: str | None, end: str | None) -> pd.DataFrame:
+    """Dispatch to the data source named by the ticker prefix."""
+    if ticker.startswith("csindex:"):
+        return fetch_csindex(ticker.split(":", 1)[1], start, end)
+    return fetch_yahoo(ticker, start, end)
+
+
+def drop_spikes(df: pd.DataFrame, jump: float = 0.20, revert: float = 0.05) -> pd.DataFrame:
+    """Drop one-day bad prints: a close more than `jump` away from BOTH neighbours in the
+    same direction while the neighbours are within `revert` of each other.
+    Example from Yahoo: TWD=X 29.25 -> 1.8 -> 30.11 on 2011-10-25."""
+    c = df["close"]
+    prev, nxt = c.shift(1), c.shift(-1)
+    up = (c / prev - 1 > jump) & (c / nxt - 1 > jump)
+    down = (c / prev - 1 < -jump) & (c / nxt - 1 < -jump)
+    spike = (up | down) & ((nxt / prev - 1).abs() < revert)
+    return df[~spike]
+
+
 def clean(df: pd.DataFrame) -> pd.DataFrame:
     df = df[~df.index.duplicated(keep="last")].sort_index()
     df = df.dropna(subset=["close"])
     df = df[df["close"] > 0]
-    return df
+    return drop_spikes(df)
 
 
-def download(cats: dict[str, dict[str, str]], start, end, fetch=fetch_yahoo, pause=0.5) -> pd.DataFrame:
+def download(cats: dict[str, dict[str, str]], start, end, fetch=fetch, pause=0.5) -> pd.DataFrame:
     rows = []
     for cat, tickers in cats.items():
         out_dir = DATA_DIR / cat
@@ -85,10 +139,12 @@ def download(cats: dict[str, dict[str, str]], start, end, fetch=fetch_yahoo, pau
             for attempt in range(3):
                 try:
                     df = clean(fetch(ticker, start, end))
-                    break
+                    status = "ok"
+                    if not df.empty:
+                        break
                 except Exception as e:  # network errors etc.; retry
                     status = f"error: {e}"
-                    time.sleep(2 * (attempt + 1))
+                time.sleep(2 * (attempt + 1))  # retry errors and empty results (Yahoo is flaky)
             if df.empty:
                 status = status if status != "ok" else "empty"
                 print(status)
