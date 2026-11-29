@@ -13,6 +13,12 @@ Each strategy is a module (e.g. strategies/sma_band.py) that provides:
         # Use only data up to and including that day; the backtester fills
         # at the next trading day's close.
 
+Optionally, for rotation.py (switching one holding among several tickers):
+
+    def score(close: pd.Series, **params) -> pd.Series:
+        # Strength of each day's buy case; the highest score wins when several
+        # tickers give a new buy signal on the same day.
+
 To add a strategy: copy sma_band.py to a new file, edit it, and run the
 backtest with --strategy <file name>.
 """

@@ -31,12 +31,12 @@ from __future__ import annotations
 import argparse
 import sys
 
-import numpy as np
 import pandas as pd
 
 import download
 import strategies
 from load import load_close
+from metrics import performance
 
 WINDOW_SLACK_DAYS = 7  # allowed gap between the requested window and the first/last trading day
 
@@ -74,40 +74,22 @@ def run_backtest(close: pd.Series, sig: pd.Series, start=None, end=None) -> dict
     in_window = pos.loc[start:]
     # a position already held at the start counts as one buy at that close
     trades = int((in_window.diff().abs() > 0).sum()) + int(in_window.iloc[0] != 0)
-
-    def cagr(x):
-        return x.iloc[-1] ** (1 / years) - 1 if years > 0 and x.iloc[-1] > 0 else np.nan
-
-    def mdd(x):
-        return (x / x.cummax() - 1).min()
-
-    # annualize with this ticker's own data frequency (trading calendars differ by market)
-    per_year = (len(period) - 1) / years if years > 0 else np.nan
-
-    def vol(daily):
-        return daily.std() * np.sqrt(per_year)
-
-    def sharpe(daily):
-        sd = daily.std()
-        return daily.mean() / sd * np.sqrt(per_year) if sd > 0 else np.nan
-
-    s_daily = sr.iloc[1:]  # daily returns inside the period
-    b_daily = period.pct_change().iloc[1:]
+    s, b = performance(equity), performance(bh)
 
     return {
         "start": period.index[0].date(),
         "end": period.index[-1].date(),
         "years": round(years, 1),
-        "strategy_%": (equity.iloc[-1] - 1) * 100,
-        "buy_hold_%": (bh.iloc[-1] - 1) * 100,
-        "strategy_cagr_%": cagr(equity) * 100,
-        "buy_hold_cagr_%": cagr(bh) * 100,
-        "strategy_mdd_%": mdd(equity) * 100,
-        "buy_hold_mdd_%": mdd(bh) * 100,
-        "strategy_vol_%": vol(s_daily) * 100,
-        "buy_hold_vol_%": vol(b_daily) * 100,
-        "strategy_sharpe": sharpe(s_daily),
-        "buy_hold_sharpe": sharpe(b_daily),
+        "strategy_%": s["total_%"],
+        "buy_hold_%": b["total_%"],
+        "strategy_cagr_%": s["cagr_%"],
+        "buy_hold_cagr_%": b["cagr_%"],
+        "strategy_mdd_%": s["mdd_%"],
+        "buy_hold_mdd_%": b["mdd_%"],
+        "strategy_vol_%": s["vol_%"],
+        "buy_hold_vol_%": b["vol_%"],
+        "strategy_sharpe": s["sharpe"],
+        "buy_hold_sharpe": b["sharpe"],
         "trades": trades,  # buys and sells each count once
         "in_market_%": in_window.mean() * 100,
         "holding_now": bool(pos.iloc[-1]),

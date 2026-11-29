@@ -24,3 +24,9 @@ def signals(close: pd.Series, window: int = 150, band: float = 0.01, days: int =
     sig[buy] = 1.0
     sig[sell] = 0.0
     return sig
+
+
+def score(close: pd.Series, window: int = 150, band: float = 0.01, days: int = 3) -> pd.Series:
+    """How far the close is above its SMA (0.05 = 5% above). Used by rotation.py to pick
+    the strongest stock when several give a buy signal on the same day."""
+    return close / close.rolling(window).mean() - 1

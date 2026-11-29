@@ -159,11 +159,12 @@ def render(df: pd.DataFrame, selected: list[str], manifest_path: Path) -> str:
     return "\n\n".join(p for p in parts if p)
 
 
-def replace_block(text: str, block: str) -> str:
-    pattern = re.compile(re.escape(START_MARK) + r".*?" + re.escape(END_MARK), re.DOTALL)
+def replace_block(text: str, block: str, start_mark: str = START_MARK, end_mark: str = END_MARK) -> str:
+    """Replace everything between start_mark and end_mark (the marks are kept)."""
+    pattern = re.compile(re.escape(start_mark) + r".*?" + re.escape(end_mark), re.DOTALL)
     if not pattern.search(text):
-        raise ValueError(f"{START_MARK} ... {END_MARK} not found")
-    return pattern.sub(lambda _: f"{START_MARK}\n{block}\n{END_MARK}", text, count=1)
+        raise ValueError(f"{start_mark} ... {end_mark} not found")
+    return pattern.sub(lambda _: f"{start_mark}\n{block}\n{end_mark}", text, count=1)
 
 
 def main(argv=None) -> int:
