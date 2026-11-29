@@ -1,4 +1,13 @@
+# Downloaded data and backtest outputs
 data/
+/results*.csv
+
+# Python and tooling caches
 __pycache__/
-.venv/
 *.pyc
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# macOS
+.DS_Store
