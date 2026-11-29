@@ -81,6 +81,35 @@ def test_max_drawdown():
     assert r["buy_hold_mdd_%"] == pytest.approx(-50.0)
 
 
+def test_volatility_and_sharpe():
+    # Alternating +1% / -1% daily returns
+    rets = [0.01, -0.01] * 50
+    close = series(100 * np.cumprod([1.0] + [1 + r for r in rets]))
+    sig = series([1.0] + [NAN] * len(rets))
+    r = run_backtest(close, sig)
+    b_daily = pd.Series(rets)
+    assert r["buy_hold_vol_%"] == pytest.approx(b_daily.std() * np.sqrt(252) * 100)
+    assert r["buy_hold_sharpe"] == pytest.approx(b_daily.mean() / b_daily.std() * np.sqrt(252))
+    # The strategy is flat on day 1 (fills at day 1's close), then fully invested
+    s_daily = pd.Series([0.0] + rets[1:])
+    assert r["strategy_vol_%"] == pytest.approx(s_daily.std() * np.sqrt(252) * 100)
+
+
+def test_always_flat_has_zero_vol_and_no_sharpe():
+    close = series([100, 50, 200, 10])
+    r = run_backtest(close, series([0, 0, 0, 0]))
+    assert r["strategy_vol_%"] == pytest.approx(0.0)
+    assert np.isnan(r["strategy_sharpe"])
+
+
+def test_flat_periods_lower_volatility():
+    rng = np.random.default_rng(3)
+    close = series(100 * np.exp(np.cumsum(rng.normal(0, 0.02, 400))))
+    sig = series([1.0 if (i // 50) % 2 == 0 else 0.0 for i in range(400)])  # in the market half the time
+    r = run_backtest(close, sig)
+    assert r["strategy_vol_%"] < r["buy_hold_vol_%"]
+
+
 def test_zero_cost_round_trips():
     """With a flat price, many round trips must not lose money (zero trading costs)."""
     close = series([100.0] * 20)
@@ -154,7 +183,8 @@ def test_main_runs_all_and_writes_csv(fake_data, tmp_path, capsys):
     assert "Skipping SHORT" in text  # shorter than SMA150
     res = pd.read_csv(out)
     assert list(res["ticker"]) == ["AAA", "^BBB"]
-    for col in ["strategy_%", "buy_hold_%", "strategy_cagr_%", "strategy_mdd_%", "trades", "beat_bh"]:
+    for col in ["strategy_%", "buy_hold_%", "strategy_cagr_%", "strategy_mdd_%", "strategy_vol_%",
+                "buy_hold_vol_%", "strategy_sharpe", "buy_hold_sharpe", "trades", "beat_bh"]:
         assert col in res.columns
 
 

@@ -14,6 +14,8 @@ Rules:
     - Long or flat only, zero trading costs, no interest on cash.
     - Buy-and-hold is measured over the same period as the strategy: from the
       strategy's first signal to the last day.
+    - Volatility and Sharpe are annualized from daily returns with 252 trading
+      days per year; Sharpe assumes a 0% risk-free rate.
 """
 from __future__ import annotations
 
@@ -24,6 +26,8 @@ import numpy as np
 import pandas as pd
 
 import strategies
+
+TRADING_DAYS = 252
 from download import DATA_DIR
 from load import load_close
 
@@ -55,6 +59,16 @@ def run_backtest(close: pd.Series, sig: pd.Series) -> dict:
     def mdd(x):
         return (x / x.cummax() - 1).min()
 
+    def vol(daily):
+        return daily.std() * np.sqrt(TRADING_DAYS)
+
+    def sharpe(daily):
+        sd = daily.std()
+        return daily.mean() / sd * np.sqrt(TRADING_DAYS) if sd > 0 else np.nan
+
+    s_daily = sr.iloc[1:]                     # daily returns inside the period
+    b_daily = period.pct_change().iloc[1:]
+
     return {
         "start": period.index[0].date(),
         "end": period.index[-1].date(),
@@ -65,6 +79,10 @@ def run_backtest(close: pd.Series, sig: pd.Series) -> dict:
         "buy_hold_cagr_%": cagr(bh) * 100,
         "strategy_mdd_%": mdd(equity) * 100,
         "buy_hold_mdd_%": mdd(bh) * 100,
+        "strategy_vol_%": vol(s_daily) * 100,
+        "buy_hold_vol_%": vol(b_daily) * 100,
+        "strategy_sharpe": sharpe(s_daily),
+        "buy_hold_sharpe": sharpe(b_daily),
         "trades": trades,                      # buys and sells each count once
         "in_market_%": pos.loc[start:].mean() * 100,
         "holding_now": bool(pos.iloc[-1]),
@@ -129,11 +147,15 @@ def main(argv=None) -> int:
     df = pd.DataFrame(rows)
     df["beat_bh"] = df["strategy_%"] > df["buy_hold_%"]
     with pd.option_context("display.max_rows", None, "display.width", 200, "display.float_format", "{:,.1f}".format):
-        print(df.to_string(index=False))
+        print(df.to_string(index=False, formatters={c: "{:.2f}".format for c in ("strategy_sharpe", "buy_hold_sharpe")}))
     print(
         f"\n{len(df)} tickers; strategy profitable on {(df['strategy_%'] > 0).sum()}, "
         f"beat buy-and-hold on {df['beat_bh'].sum()}."
         f"\nMedian CAGR: strategy {df['strategy_cagr_%'].median():.1f}% vs buy-and-hold {df['buy_hold_cagr_%'].median():.1f}%"
+        f"\nMedian max drawdown: strategy {df['strategy_mdd_%'].median():.1f}% vs buy-and-hold {df['buy_hold_mdd_%'].median():.1f}%"
+        f"\nMedian volatility: strategy {df['strategy_vol_%'].median():.1f}% vs buy-and-hold {df['buy_hold_vol_%'].median():.1f}%"
+        f"\nMedian Sharpe: strategy {df['strategy_sharpe'].median():.2f} vs buy-and-hold {df['buy_hold_sharpe'].median():.2f}"
+        f"\nHigher Sharpe than buy-and-hold on {(df['strategy_sharpe'] > df['buy_hold_sharpe']).sum()} of {len(df)}."
     )
     if args.out:
         df.to_csv(args.out, index=False)

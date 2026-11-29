@@ -86,6 +86,7 @@ uv run backtest.py --out results.csv                # save results to CSV
 - Zero trading costs and no slippage; cash earns no interest while flat.
 - Buy-and-hold is measured over the **same period**: from the strategy's first signal (once indicators have warmed up) to the last day.
 - Tickers with too little data to produce any signal are skipped.
+- Volatility and Sharpe use daily returns annualized with 252 trading days. While flat, the strategy's daily return is 0, which lowers its volatility.
 
 ### Output columns
 
@@ -94,13 +95,15 @@ uv run backtest.py --out results.csv                # save results to CSV
 | `start`, `end`, `years` | Comparison period |
 | `strategy_%`, `buy_hold_%` | Total return (%) |
 | `strategy_cagr_%`, `buy_hold_cagr_%` | Annualized return (%) |
-| `strategy_mdd_%`, `buy_hold_mdd_%` | Maximum drawdown (%) |
+| `strategy_mdd_%`, `buy_hold_mdd_%` | Maximum drawdown (%): the largest peak-to-trough fall in equity |
+| `strategy_vol_%`, `buy_hold_vol_%` | Annualized volatility (%): standard deviation of daily returns × √252 |
+| `strategy_sharpe`, `buy_hold_sharpe` | Sharpe ratio: annualized mean daily return ÷ annualized volatility, 0% risk-free rate; higher means more return per unit of risk |
 | `trades` | Number of trades (buys and sells each count once) |
 | `in_market_%` | Share of time holding a position |
 | `holding_now` | Whether a position is held on the last day |
 | `beat_bh` | Whether the strategy's total return beat buy-and-hold |
 
-A summary is printed at the end: how many tickers were profitable, how many beat buy-and-hold, and the median CAGR of each.
+A summary is printed at the end: how many tickers were profitable and beat buy-and-hold, the median CAGR, max drawdown, volatility and Sharpe of each, and how many tickers have a higher Sharpe than buy-and-hold.
 
 ### Built-in strategies
 
@@ -110,38 +113,41 @@ A summary is printed at the end: how many tickers were profitable, how many beat
 
 `uv run backtest.py` on all 60 tickers under `data/`, with data through 2026-11-27. Each ticker uses its own full history. Zero costs, long only.
 
-**By category** (CAGR and max drawdown are medians):
+Each metric cell shows **strategy / buy-and-hold**.
 
-| Category | Tickers | Strategy profitable | Beat buy-and-hold | Strategy CAGR | Buy-and-hold CAGR | Strategy max DD | Buy-and-hold max DD | Time in market |
-|---|---|---|---|---|---|---|---|---|
-| US stocks | 12 | 12 | 1 | 13.2% | 20.2% | -62% | -69% | 70% |
-| ETFs | 14 | 14 | 2 | 5.1% | 7.4% | -36% | -62% | 67% |
-| Indices | 11 | 10 | 3 | 5.7% | 6.2% | -42% | -72% | 67% |
-| FX | 9 | 6 | 6 | 0.5% | -0.4% | -22% | -48% | 51% |
-| Commodity futures | 14 | 9 | 2 | 1.7% | 4.6% | -66% | -73% | 54% |
-| **All** | **60** | **51** | **14** | **4.6%** | **6.4%** | **-47%** | **-67%** | |
+**By category** (medians):
+
+| Category | Tickers | Strategy profitable | Beat buy-and-hold | CAGR | Max drawdown | Volatility | Sharpe | Higher Sharpe | Time in market |
+|---|---|---|---|---|---|---|---|---|---|
+| US stocks | 12 | 12 | 1 | 13.2% / 20.2% | -62% / -69% | 22% / 32% | 0.63 / 0.72 | 2 | 70% |
+| ETFs | 14 | 14 | 2 | 5.1% / 7.4% | -36% / -62% | 15% / 22% | 0.43 / 0.42 | 10 | 67% |
+| Indices | 11 | 10 | 3 | 5.7% / 6.2% | -42% / -72% | 14% / 21% | 0.50 / 0.42 | 7 | 67% |
+| FX | 9 | 6 | 6 | 0.5% / -0.4% | -22% / -48% | 7% / 10% | 0.13 / 0.01 | 6 | 51% |
+| Commodity futures | 14 | 9 | 2 | 1.7% / 4.6% | -66% / -73% | 24% / 32% | 0.20 / 0.32 | 2 | 54% |
+| **All** | **60** | **51** | **14** | **4.6% / 6.4%** | **-47% / -67%** | **17% / 23%** | **0.39 / 0.41** | **27** |  |
 
 **Selected tickers**:
 
-| Ticker | Period | Strategy total | Buy-and-hold total | Strategy CAGR | Buy-and-hold CAGR | Strategy max DD | Buy-and-hold max DD | Trades | Beat |
-|---|---|---|---|---|---|---|---|---|---|
-| `SPY` | 1993–2026 | +1,219% | +2,735% | 8.1% | 10.6% | -31% | -55% | 70 |  |
-| `QQQ` | 1999–2026 | +786% | +1,161% | 8.4% | 9.8% | -55% | -83% | 70 |  |
-| `^GSPC` | 1928–2026 | +22,492% | +37,342% | 5.7% | 6.2% | -54% | -86% | 206 |  |
-| `^TWII` | 1998–2026 | +469% | +335% | 6.2% | 5.2% | -28% | -66% | 72 | ✅ |
-| `000001.SS` | 1998–2026 | +566% | +194% | 6.8% | 3.8% | -44% | -72% | 68 | ✅ |
-| `AAPL` | 1981–2026 | +98,332% | +437,951% | 16.4% | 20.3% | -87% | -82% | 127 |  |
-| `NVDA` | 1999–2026 | +479,310% | +303,638% | 36.5% | 34.2% | -54% | -90% | 72 | ✅ |
-| `MSFT` | 1986–2026 | +27,767% | +669,297% | 15.1% | 24.6% | -69% | -69% | 109 |  |
-| `TLT` | 2003–2026 | +99% | +102% | 3.0% | 3.0% | -27% | -48% | 54 |  |
-| `GLD` | 2005–2026 | +497% | +662% | 8.7% | 9.9% | -36% | -46% | 48 |  |
-| `USO` | 2006–2026 | +83% | -67% | 3.1% | -5.4% | -71% | -98% | 59 | ✅ |
-| `EURUSD=X` | 2004–2026 | +17% | -9% | 0.7% | -0.4% | -22% | -40% | 42 | ✅ |
+| Ticker | Period | Total return | CAGR | Max drawdown | Volatility | Sharpe | Trades | Beat |
+|---|---|---|---|---|---|---|---|---|
+| `SPY` | 1993–2026 | +1,219% / +2,735% | 8.1% / 10.6% | -31% / -55% | 12% / 19% | 0.69 / 0.63 | 70 |  |
+| `QQQ` | 1999–2026 | +786% / +1,161% | 8.4% / 9.8% | -55% / -83% | 18% / 27% | 0.54 / 0.48 | 70 |  |
+| `^GSPC` | 1928–2026 | +22,492% / +37,342% | 5.7% / 6.2% | -54% / -86% | 13% / 19% | 0.50 / 0.41 | 206 |  |
+| `^TWII` | 1998–2026 | +469% / +335% | 6.2% / 5.2% | -28% / -66% | 15% / 22% | 0.50 / 0.35 | 72 | ✅ |
+| `000001.SS` | 1998–2026 | +566% / +194% | 6.8% / 3.8% | -44% / -72% | 16% / 23% | 0.51 / 0.28 | 68 | ✅ |
+| `AAPL` | 1981–2026 | +98,332% / +437,951% | 16.4% / 20.3% | -87% / -82% | 31% / 43% | 0.64 / 0.65 | 127 |  |
+| `NVDA` | 1999–2026 | +479,310% / +303,638% | 36.5% / 34.2% | -54% / -90% | 44% / 59% | 0.92 / 0.79 | 72 | ✅ |
+| `MSFT` | 1986–2026 | +27,767% / +669,297% | 15.1% / 24.6% | -69% / -69% | 26% / 33% | 0.67 / 0.83 | 109 |  |
+| `TLT` | 2003–2026 | +99% / +102% | 3.0% / 3.0% | -27% / -48% | 11% / 14% | 0.32 / 0.28 | 54 |  |
+| `GLD` | 2005–2026 | +497% / +662% | 8.7% / 9.9% | -36% / -46% | 15% / 19% | 0.64 / 0.61 | 48 |  |
+| `USO` | 2006–2026 | +83% / -67% | 3.1% / -5.4% | -71% / -98% | 23% / 38% | 0.25 / 0.04 | 59 | ✅ |
+| `EURUSD=X` | 2004–2026 | +17% / -9% | 0.7% / -0.4% | -22% / -40% | 7% / 11% | 0.14 / 0.02 | 42 | ✅ |
 
 **Observations**:
 
 - **Returns mostly trail buy-and-hold**: only 14 of 60 tickers beat it, and the median CAGR is about 1.8 percentage points lower. Assets with long uptrends (large US stocks, US indices) lag the most; MSFT's CAGR is 9.5 points lower, because after selling the strategy often misses the early part of the rebound.
-- **Drawdowns are clearly smaller**: max drawdown is smaller than buy-and-hold for 50 of 60 tickers, including all 14 ETFs; SPY's goes from -55% to -31%. Measured by CAGR ÷ max drawdown, the strategy beats buy-and-hold on 30 of 60 tickers.
+- **Risk is clearly lower**: volatility is lower than buy-and-hold for all 60 tickers (median 17% vs 23%), and max drawdown is smaller for 50 of 60, including all 14 ETFs; SPY's max drawdown goes from -55% to -31%.
+- **Risk-adjusted, it is roughly a tie overall**: the strategy has the higher Sharpe ratio on 27 of 60 tickers (median 0.39 vs 0.41). It wins on most ETFs and indices (17 of 25, e.g. SPY 0.69 vs 0.63, `^GSPC` 0.50 vs 0.41) and FX (6 of 9), and loses on most individual stocks and commodity futures, where whipsaws cost more than the volatility saved.
 - **Most useful in sideways or falling markets**: the winners are mostly markets without a long one-way uptrend, such as Taiwan, Shanghai, Hang Seng, crude oil (USO) and FX.
 - Commodity futures are distorted by rollover jumps, and `^VIX` cannot be traded directly (the strategy loses 100%); treat both as reference only.
 - None of this includes **trading costs or taxes**; real results would be worse, especially for tickers with many trades.
@@ -189,6 +195,6 @@ uv run pytest
 The tests use synthetic data only: no network access and no downloaded data needed.
 
 - `tests/test_strategies.py`: for **every** strategy in `strategies/`, checks the interface, that outputs are only 1/0/NaN, and that there is no look-ahead; plus hand-computed cases for `sma_band`.
-- `tests/test_backtest.py`: fill timing (t+1 close), returns and max drawdown, zero costs, parameter parsing, and an end-to-end run of the whole command against a fake `data/` directory.
+- `tests/test_backtest.py`: fill timing (t+1 close), returns, max drawdown, volatility and Sharpe, zero costs, parameter parsing, and an end-to-end run of the whole command against a fake `data/` directory.
 
 After adding a strategy, run `uv run pytest`; the generic checks cover the new strategy automatically.
