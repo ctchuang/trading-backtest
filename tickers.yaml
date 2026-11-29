@@ -1,0 +1,72 @@
+# 要下載的標的清單。Yahoo Finance 代號。
+# 想加減標的，直接改這個檔案即可，格式：代號: 說明
+us_stocks:
+  AAPL: Apple
+  MSFT: Microsoft
+  NVDA: NVIDIA
+  AMZN: Amazon
+  GOOGL: Alphabet
+  META: Meta
+  BRK-B: Berkshire Hathaway B
+  JPM: JPMorgan Chase
+  XOM: Exxon Mobil
+  JNJ: Johnson & Johnson
+  KO: Coca-Cola
+  WMT: Walmart
+
+etfs:
+  SPY: S&P 500
+  QQQ: Nasdaq-100
+  DIA: Dow Jones 30
+  IWM: Russell 2000
+  EFA: 已開發市場（美國以外）
+  EEM: 新興市場
+  EWT: 台灣
+  TLT: 美國 20 年以上公債
+  IEF: 美國 7-10 年公債
+  GLD: 黃金
+  SLV: 白銀
+  USO: 原油
+  DBA: 農產品
+  VNQ: 美國不動產 REITs
+
+indices:
+  ^GSPC: S&P 500 指數
+  ^DJI: 道瓊工業指數
+  ^IXIC: Nasdaq 綜合指數
+  ^RUT: Russell 2000 指數
+  ^VIX: VIX 波動率指數
+  ^TWII: 台灣加權指數
+  ^N225: 日經 225
+  ^HSI: 恆生指數
+  ^FTSE: 英國富時 100
+  ^GDAXI: 德國 DAX
+  000001.SS: 上證綜合指數
+
+fx:
+  EURUSD=X: 歐元/美元
+  GBPUSD=X: 英鎊/美元
+  AUDUSD=X: 澳幣/美元
+  JPY=X: 美元/日圓
+  TWD=X: 美元/新台幣
+  CNY=X: 美元/人民幣
+  CHF=X: 美元/瑞士法郎
+  CAD=X: 美元/加幣
+  DX-Y.NYB: 美元指數 DXY
+
+# 商品為期貨連續合約（近月），換月時價格會跳動，不是現貨價
+commodities:
+  GC=F: 黃金
+  SI=F: 白銀
+  HG=F: 銅
+  PL=F: 白金
+  CL=F: WTI 原油
+  BZ=F: 布蘭特原油
+  NG=F: 天然氣
+  ZC=F: 玉米
+  ZW=F: 小麥
+  ZS=F: 黃豆
+  KC=F: 咖啡
+  SB=F: 糖
+  CC=F: 可可
+  LE=F: 活牛
