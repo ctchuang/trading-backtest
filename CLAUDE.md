@@ -1,10 +1,13 @@
-# 專案說明（給 Claude Code）
+# Project notes (for Claude Code)
 
-- 目標：在歷史資料上模擬規則式交易（不實際下單），看規則賺賠多少。
-- 只用**日收盤價**，不需要分鐘或盤中資料。
-- 目前不切 train/eval/test。
-- 範例規則：收盤價連續 3 天在 150 日 SMA 之上就買進，連續 3 天在之下就賣出。規則之後會換，寫回測時要讓規則容易替換。
-- 股票/ETF 用 `adj_close`；訊號出現後以**下一個交易日收盤價**成交；與買進持有比較。
-- 用 uv 管理套件與執行（`uv add`、`uv run`），不要用 pip。
-- 資料下載：`uv run download.py`，讀取：`load.py`。標的清單在 `tickers.yaml`。
-- 使用者用繁體中文溝通。
+- Goal: simulate rule-based trading on historical data (no real orders) and see how much a rule makes or loses.
+- Use **daily closing prices** only; no intraday or minute data.
+- No train/eval/test split for now.
+- Example rule: buy when the close is above the 150-day SMA for 3 consecutive days, sell when it is below for 3 consecutive days. Rules will change, so keep them easy to swap in the backtester.
+- Use `adj_close` for stocks/ETFs; fill at the **next trading day's close** after a signal; compare against buy-and-hold.
+- Use uv for packages and running (`uv add`, `uv run`); do not use pip.
+- Download data: `uv run download.py`; load it with `load.py`. The ticker list is in `tickers.yaml`.
+- Backtest: `uv run backtest.py --strategy <name>`; strategies live in `strategies/` (interface in `strategies/__init__.py`).
+- Tests: `uv run pytest` (`tests/`, synthetic data only). Run them after changing the backtester or a strategy.
+- Everything written into the repo (docs, comments, docstrings, CLI output, config descriptions) must be in English, no Chinese.
+- The user chats in Traditional Chinese; reply to them in Traditional Chinese.

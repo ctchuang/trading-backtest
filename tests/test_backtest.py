@@ -1,0 +1,174 @@
+import numpy as np
+import pandas as pd
+import pytest
+
+import backtest
+import load
+from backtest import parse_params, run_backtest
+
+NAN = np.nan
+
+
+def series(values, start="2020-01-01"):
+    return pd.Series(values, index=pd.bdate_range(start, periods=len(values)), dtype=float)
+
+
+# ---- run_backtest: fill timing and returns ----
+
+def test_buy_executes_at_next_day_close():
+    close = series([100, 100, 110, 121, 121])
+    sig = series([NAN, 1, NAN, NAN, NAN])  # buy signal after day 1's close
+    r = run_backtest(close, sig)
+    # bought at day 2's close (110), held to the end (121) -> +10%
+    assert r["strategy_%"] == pytest.approx(10.0)
+    # buy-and-hold starts at the first signal day (day 1, 100) -> +21%
+    assert r["buy_hold_%"] == pytest.approx(21.0)
+    assert r["trades"] == 1
+    assert r["holding_now"] is True
+
+
+def test_sell_executes_at_next_day_close():
+    close = series([100, 110, 121, 133.1, 50])
+    sig = series([1, NAN, 0, NAN, NAN])
+    r = run_backtest(close, sig)
+    # bought on day 1 at 110, sold on day 3 at 133.1 -> +21%; the later crash does not count
+    assert r["strategy_%"] == pytest.approx(21.0)
+    assert r["trades"] == 2
+    assert r["holding_now"] is False
+
+
+def test_signal_on_last_day_is_not_traded():
+    close = series([100, 110, 120])
+    sig = series([NAN, NAN, 1])
+    r = run_backtest(close, sig)
+    assert r["strategy_%"] == pytest.approx(0.0)
+    assert r["trades"] == 0
+
+
+def test_always_flat_earns_zero():
+    close = series([100, 50, 200, 10])
+    sig = series([0, 0, 0, 0])
+    r = run_backtest(close, sig)
+    assert r["strategy_%"] == pytest.approx(0.0)
+    assert r["strategy_mdd_%"] == pytest.approx(0.0)
+    assert r["in_market_%"] == pytest.approx(0.0)
+
+
+def test_always_long_matches_buy_hold_after_two_day_lag():
+    rng = np.random.default_rng(0)
+    close = series(100 * np.exp(np.cumsum(rng.normal(0, 0.01, 300))))
+    sig = series([1.0] * 300)
+    r = run_backtest(close, sig)
+    # signal on day 0, bought at day 1's close, so return = close[-1] / close[1]
+    assert r["strategy_%"] == pytest.approx((close.iloc[-1] / close.iloc[1] - 1) * 100)
+    assert r["buy_hold_%"] == pytest.approx((close.iloc[-1] / close.iloc[0] - 1) * 100)
+
+
+def test_period_starts_at_first_signal():
+    close = series([1, 2, 3, 100, 100, 110])
+    sig = series([NAN, NAN, NAN, 1, NAN, NAN])
+    r = run_backtest(close, sig)
+    assert r["start"] == close.index[3].date()
+    assert r["buy_hold_%"] == pytest.approx(10.0)
+
+
+def test_max_drawdown():
+    close = series([100, 100, 200, 100, 150])
+    sig = series([1, NAN, NAN, NAN, NAN])
+    r = run_backtest(close, sig)
+    # bought on day 1 at 100: 100 -> 200 -> 100 -> 150, max drawdown -50%
+    assert r["strategy_mdd_%"] == pytest.approx(-50.0)
+    assert r["buy_hold_mdd_%"] == pytest.approx(-50.0)
+
+
+def test_zero_cost_round_trips():
+    """With a flat price, many round trips must not lose money (zero trading costs)."""
+    close = series([100.0] * 20)
+    sig = series([1, 0] * 10)
+    r = run_backtest(close, sig)
+    assert r["strategy_%"] == pytest.approx(0.0)
+    assert r["trades"] > 10
+
+
+def test_missing_prices_are_dropped():
+    close = series([100, NAN, 100, 110, 121])
+    sig = series([1, NAN, NAN, NAN, NAN])
+    r = run_backtest(close, sig)
+    # after dropping NaNs, bought on trading day 1 (100) -> 121
+    assert r["strategy_%"] == pytest.approx(21.0)
+
+
+# ---- parse_params ----
+
+def test_parse_params_overrides_and_casts_types():
+    defaults = {"window": 150, "band": 0.01, "days": 3}
+    p = parse_params(["window=200", "band=0.02"], defaults)
+    assert p == {"window": 200, "band": 0.02, "days": 3}
+    assert isinstance(p["window"], int) and isinstance(p["band"], float)
+    assert defaults["window"] == 150  # the defaults dict is not mutated
+
+
+def test_parse_params_none_returns_defaults():
+    assert parse_params(None, {"a": 1}) == {"a": 1}
+
+
+def test_parse_params_unknown_key():
+    with pytest.raises(SystemExit):
+        parse_params(["nope=1"], {"a": 1})
+
+
+# ---- end to end with a fake data directory ----
+
+@pytest.fixture
+def fake_data(tmp_path, monkeypatch):
+    rng = np.random.default_rng(42)
+    idx = pd.bdate_range("2010-01-01", periods=400)
+    for cat, ticker, n in [("etfs", "AAA", 400), ("indices", "^BBB", 400), ("etfs", "SHORT", 50)]:
+        d = tmp_path / cat
+        d.mkdir(exist_ok=True)
+        px = 100 * np.exp(np.cumsum(rng.normal(0.0005, 0.01, n)))
+        df = pd.DataFrame({"close": px, "adj_close": px}, index=pd.Index(idx[:n], name="date"))
+        df.to_csv(d / f"{ticker.replace('^', 'IDX_')}.csv")
+    pd.DataFrame(
+        {
+            "category": ["etfs", "indices", "etfs", "fx"],
+            "ticker": ["AAA", "^BBB", "SHORT", "BAD"],
+            "status": ["ok", "ok", "ok", "error: x"],
+        }
+    ).to_csv(tmp_path / "manifest.csv", index=False)
+    monkeypatch.setattr(backtest, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(load, "DATA_DIR", tmp_path)
+    return tmp_path
+
+
+def test_pick_tickers_skips_failed_downloads(fake_data):
+    assert backtest.pick_tickers(None, None) == [("etfs", "AAA"), ("indices", "^BBB"), ("etfs", "SHORT")]
+    assert backtest.pick_tickers(["indices"], None) == [("indices", "^BBB")]
+    assert backtest.pick_tickers(None, ["AAA"]) == [("etfs", "AAA")]
+
+
+def test_main_runs_all_and_writes_csv(fake_data, tmp_path, capsys):
+    out = tmp_path / "res.csv"
+    assert backtest.main(["--out", str(out)]) == 0
+    text = capsys.readouterr().out
+    assert "Skipping SHORT" in text  # shorter than SMA150
+    res = pd.read_csv(out)
+    assert list(res["ticker"]) == ["AAA", "^BBB"]
+    for col in ["strategy_%", "buy_hold_%", "strategy_cagr_%", "strategy_mdd_%", "trades", "beat_bh"]:
+        assert col in res.columns
+
+
+def test_main_param_override(fake_data, tmp_path):
+    out = tmp_path / "res.csv"
+    assert backtest.main(["--tickers", "SHORT", "--param", "window=10", "--out", str(out)]) == 0
+    assert list(pd.read_csv(out)["ticker"]) == ["SHORT"]
+
+
+def test_main_list(capsys):
+    assert backtest.main(["--list"]) == 0
+    assert "sma_band" in capsys.readouterr().out
+
+
+def test_main_unknown_strategy():
+    with pytest.raises(ValueError):
+        backtest.main(["--strategy", "nope"])

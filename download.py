@@ -1,15 +1,15 @@
-"""下載日收盤價（Yahoo Finance，透過 yfinance）。
+"""Download daily closing prices (Yahoo Finance via yfinance).
 
-用法：
-    uv run download.py                       # 下載 tickers.yaml 裡全部標的
-    uv run download.py --category fx         # 只下載某一類
-    uv run download.py --tickers AAPL GC=F   # 只下載指定代號
-    uv run download.py --start 2000-01-01    # 指定起始日（預設抓全部歷史）
+Usage:
+    uv run download.py                       # every ticker in tickers.yaml
+    uv run download.py --category fx         # one category only
+    uv run download.py --tickers AAPL GC=F   # specific tickers
+    uv run download.py --start 2000-01-01    # start date (default: full history)
 
-輸出：
-    data/<類別>/<代號>.csv   欄位：date, close, adj_close
-    data/closes_<類別>.csv   每類一張寬表（列=日期，欄=代號），用 adj_close
-    data/manifest.csv        每個代號的筆數、起訖日、狀態
+Output:
+    data/<category>/<ticker>.csv   columns: date, close, adj_close
+    data/closes_<category>.csv     one wide table per category (rows=dates, cols=tickers), adj_close
+    data/manifest.csv              rows, first/last date and status per ticker
 """
 from __future__ import annotations
 
@@ -32,12 +32,12 @@ def load_tickers(path: Path) -> dict[str, dict[str, str]]:
 
 
 def safe_name(ticker: str) -> str:
-    """把代號轉成可當檔名的字串（^GSPC -> IDX_GSPC，GC=F -> GC_F）。"""
+    """Turn a ticker into a safe file name (^GSPC -> IDX_GSPC, GC=F -> GC_F)."""
     return ticker.replace("^", "IDX_").replace("=", "_").replace("/", "_")
 
 
 def fetch_yahoo(ticker: str, start: str | None, end: str | None) -> pd.DataFrame:
-    """回傳 index=date，欄位 close, adj_close 的 DataFrame。"""
+    """Return a DataFrame indexed by date with columns close, adj_close."""
     import yfinance as yf
 
     kwargs = {"interval": "1d", "auto_adjust": False, "actions": False}
@@ -56,7 +56,7 @@ def fetch_yahoo(ticker: str, start: str | None, end: str | None) -> pd.DataFrame
             "adj_close": raw["Adj Close"] if "Adj Close" in raw else raw["Close"],
         }
     )
-    # 去掉時區，只留日期
+    # drop the time zone, keep the date only
     idx = pd.to_datetime(df.index)
     if idx.tz is not None:
         idx = idx.tz_localize(None)
@@ -86,7 +86,7 @@ def download(cats: dict[str, dict[str, str]], start, end, fetch=fetch_yahoo, pau
                 try:
                     df = clean(fetch(ticker, start, end))
                     break
-                except Exception as e:  # 網路錯誤等，重試
+                except Exception as e:  # network errors etc.; retry
                     status = f"error: {e}"
                     time.sleep(2 * (attempt + 1))
             if df.empty:
@@ -96,7 +96,7 @@ def download(cats: dict[str, dict[str, str]], start, end, fetch=fetch_yahoo, pau
                 status = "ok"
                 df.to_csv(out_dir / f"{safe_name(ticker)}.csv", float_format="%.6f")
                 wide[ticker] = df["adj_close"]
-                print(f"{len(df)} 筆 {df.index[0].date()} ~ {df.index[-1].date()}")
+                print(f"{len(df)} rows {df.index[0].date()} ~ {df.index[-1].date()}")
             rows.append(
                 {
                     "category": cat,
@@ -115,19 +115,19 @@ def download(cats: dict[str, dict[str, str]], start, end, fetch=fetch_yahoo, pau
 
 
 def main(argv=None) -> int:
-    p = argparse.ArgumentParser(description="下載日收盤價")
+    p = argparse.ArgumentParser(description="Download daily closing prices")
     p.add_argument("--config", default=str(ROOT / "tickers.yaml"))
-    p.add_argument("--category", nargs="*", help="只下載這些類別")
-    p.add_argument("--tickers", nargs="*", help="只下載這些代號（類別記為 custom，除非在設定檔中找得到）")
-    p.add_argument("--start", help="起始日 YYYY-MM-DD，預設抓全部歷史")
-    p.add_argument("--end", help="結束日 YYYY-MM-DD（不含）")
+    p.add_argument("--category", nargs="*", help="only download these categories")
+    p.add_argument("--tickers", nargs="*", help="only download these tickers (category is 'custom' unless found in the config)")
+    p.add_argument("--start", help="start date YYYY-MM-DD; default is the full history")
+    p.add_argument("--end", help="end date YYYY-MM-DD (exclusive)")
     args = p.parse_args(argv)
 
     cats = load_tickers(Path(args.config))
     if args.category:
         unknown = set(args.category) - set(cats)
         if unknown:
-            print(f"未知類別：{sorted(unknown)}，可用：{sorted(cats)}", file=sys.stderr)
+            print(f"Unknown categories: {sorted(unknown)}; available: {sorted(cats)}", file=sys.stderr)
             return 2
         cats = {c: cats[c] for c in args.category}
     if args.tickers:
@@ -146,7 +146,7 @@ def main(argv=None) -> int:
         manifest = pd.concat([old, manifest], ignore_index=True)
     manifest.to_csv(mpath, index=False)
     bad = manifest[manifest["status"] != "ok"]
-    print(f"\n完成：{(manifest['status'] == 'ok').sum()} 成功，{len(bad)} 失敗。清單見 {mpath}")
+    print(f"\nDone: {(manifest['status'] == 'ok').sum()} ok, {len(bad)} failed. See {mpath}")
     if len(bad):
         print(bad[["ticker", "status"]].to_string(index=False))
     return 0

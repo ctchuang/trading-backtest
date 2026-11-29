@@ -1,48 +1,194 @@
 # trading-backtest
 
-規則式交易回測練習。第一步：下載歷史**日收盤價**（美股、ETF、指數、匯率、商品）。
+Rule-based trading backtests: simulate trading rules on historical **daily closing prices** (US stocks, ETFs, indices, FX, commodities), see how much each rule makes or loses over the full history, and compare it with buy-and-hold. No real orders are placed.
 
-## 安裝
+```bash
+uv sync                  # install dependencies (including pytest)
+uv run download.py       # 1. download data into data/
+uv run backtest.py       # 2. backtest the default strategy on every ticker
+uv run pytest            # run the tests
+```
 
-需要 [uv](https://docs.astral.sh/uv/)（`brew install uv` 或 `curl -LsSf https://astral.sh/uv/install.sh | sh`）。
+## Project layout
+
+| Path | Purpose |
+|---|---|
+| `tickers.yaml` | Tickers to download |
+| `download.py` | Downloads daily closes from Yahoo Finance |
+| `load.py` | Reads downloaded data |
+| `backtest.py` | Backtest runner |
+| `strategies/` | Trading strategies, one file per strategy |
+| `tests/` | Tests (pytest) |
+| `data/` | Downloaded data (not in git) |
+
+## Installation
+
+Requires [uv](https://docs.astral.sh/uv/) (`brew install uv` or `curl -LsSf https://astral.sh/uv/install.sh | sh`).
 
 ```bash
 uv sync
 ```
 
-## 下載資料
+## Downloading data
 
 ```bash
-uv run download.py                          # 全部標的、全部歷史
+uv run download.py                          # all tickers, full history
 uv run download.py --category fx commodities
 uv run download.py --tickers AAPL GC=F ^TWII
 uv run download.py --start 2000-01-01
 ```
 
-標的清單在 `tickers.yaml`，直接改就能增減。結果寫到 `data/`（預設不進 git）：
+The ticker list lives in `tickers.yaml`; edit it to add or remove tickers. Output goes to `data/` (ignored by git):
 
-| 檔案 | 內容 |
+| File | Contents |
 |---|---|
-| `data/<類別>/<代號>.csv` | `date, close, adj_close` |
-| `data/closes_<類別>.csv` | 該類別所有代號的 `adj_close` 寬表 |
-| `data/manifest.csv` | 每個代號的筆數、起訖日、成功與否 |
+| `data/<category>/<ticker>.csv` | `date, close, adj_close` |
+| `data/closes_<category>.csv` | Wide table of `adj_close` for every ticker in the category |
+| `data/manifest.csv` | Row count, first/last date and status for each ticker |
 
-檔名中 `^` 改成 `IDX_`、`=` 改成 `_`（例：`^GSPC` → `IDX_GSPC.csv`，`GC=F` → `GC_F.csv`）。
+In file names, `^` becomes `IDX_` and `=` becomes `_` (e.g. `^GSPC` → `IDX_GSPC.csv`, `GC=F` → `GC_F.csv`).
 
-讀取：
+Loading:
 
 ```python
 from load import load_close, load_category
-spy = load_close("SPY")            # 預設 adj_close
+spy = load_close("SPY")            # adj_close by default
 gold = load_close("GC=F", adjusted=False)
 fx = load_category("fx")
 ```
 
-## 資料來源與注意事項
+## Data source and caveats
 
-- 來源是 Yahoo Finance（透過 `yfinance`），免費但非官方 API，偶爾會改格式或限流；失敗的代號會列在 `manifest.csv`，重跑該代號即可。
-- **adj_close**：股票與 ETF 已調整配息與分割，做回測請用這欄，否則除權息會產生假訊號。指數、匯率、期貨的 adj_close 與 close 相同。
-- **商品是期貨連續合約**（`GC=F` 等），換月時價格可能跳動，不是現貨價。若要長期現貨價可考慮 FRED（例如 `DCOILWTICO` 原油）。
-- **倖存者偏差**：免費來源只有目前仍上市的公司，已下市的個股不會出現。
-- 匯率代號 `JPY=X` 代表 1 美元兌多少日圓；`EURUSD=X` 代表 1 歐元兌多少美元。
-- 各標的的交易日不同（假日、時區），寬表裡會有空值，使用時請依需求處理。
+- Data comes from Yahoo Finance (via `yfinance`): free, but an unofficial API that occasionally changes format or rate-limits. Failed tickers are listed in `manifest.csv`; re-run them individually.
+- **adj_close**: adjusted for dividends and splits for stocks and ETFs. Use it for backtests, otherwise ex-dividend dates create false signals. For indices, FX and futures, adj_close equals close.
+- **Commodities are continuous futures contracts** (`GC=F` etc.). Prices can jump at rollover and are not spot prices. For long-run spot prices consider FRED (e.g. `DCOILWTICO` for crude oil).
+- **Survivorship bias**: free sources only cover companies that are still listed; delisted stocks are missing.
+- FX quoting: `JPY=X` is yen per US dollar; `EURUSD=X` is US dollars per euro.
+- Trading calendars differ across tickers (holidays, time zones), so the wide tables contain NaNs; handle them as needed.
+
+## Backtesting
+
+```bash
+uv run backtest.py                                  # default strategy sma_band, all downloaded tickers
+uv run backtest.py --strategy sma_band              # pick a strategy
+uv run backtest.py --tickers SPY QQQ ^TWII          # specific tickers
+uv run backtest.py --category etfs indices          # specific categories
+uv run backtest.py --param window=200 --param band=0.02 --param days=5   # override strategy parameters
+uv run backtest.py --list                           # list available strategies
+uv run backtest.py --out results.csv                # save results to CSV
+```
+
+### Backtest rules
+
+- Daily closes only; `adj_close` for stocks and ETFs.
+- A signal generated after day t's close is filled at the **close of trading day t+1**.
+- Long or flat only: no shorting, no leverage; always all in or all out.
+- Zero trading costs and no slippage; cash earns no interest while flat.
+- Buy-and-hold is measured over the **same period**: from the strategy's first signal (once indicators have warmed up) to the last day.
+- Tickers with too little data to produce any signal are skipped.
+
+### Output columns
+
+| Column | Meaning |
+|---|---|
+| `start`, `end`, `years` | Comparison period |
+| `strategy_%`, `buy_hold_%` | Total return (%) |
+| `strategy_cagr_%`, `buy_hold_cagr_%` | Annualized return (%) |
+| `strategy_mdd_%`, `buy_hold_mdd_%` | Maximum drawdown (%) |
+| `trades` | Number of trades (buys and sells each count once) |
+| `in_market_%` | Share of time holding a position |
+| `holding_now` | Whether a position is held on the last day |
+| `beat_bh` | Whether the strategy's total return beat buy-and-hold |
+
+A summary is printed at the end: how many tickers were profitable, how many beat buy-and-hold, and the median CAGR of each.
+
+### Built-in strategies
+
+- **`sma_band`**: buy after `days` consecutive closes above the `window`-day SMA × (1 + `band`); sell (go flat) after `days` consecutive closes below SMA × (1 − `band`). Defaults: `window=150`, `band=0.01`, `days=3`. Nothing happens while the price is between the two thresholds.
+
+### Example results: `sma_band` (default parameters)
+
+`uv run backtest.py` on all 60 tickers under `data/`, with data through 2026-11-27. Each ticker uses its own full history. Zero costs, long only.
+
+**By category** (CAGR and max drawdown are medians):
+
+| Category | Tickers | Strategy profitable | Beat buy-and-hold | Strategy CAGR | Buy-and-hold CAGR | Strategy max DD | Buy-and-hold max DD | Time in market |
+|---|---|---|---|---|---|---|---|---|
+| US stocks | 12 | 12 | 1 | 13.2% | 20.2% | -62% | -69% | 70% |
+| ETFs | 14 | 14 | 2 | 5.1% | 7.4% | -36% | -62% | 67% |
+| Indices | 11 | 10 | 3 | 5.7% | 6.2% | -42% | -72% | 67% |
+| FX | 9 | 6 | 6 | 0.5% | -0.4% | -22% | -48% | 51% |
+| Commodity futures | 14 | 9 | 2 | 1.7% | 4.6% | -66% | -73% | 54% |
+| **All** | **60** | **51** | **14** | **4.6%** | **6.4%** | **-47%** | **-67%** | |
+
+**Selected tickers**:
+
+| Ticker | Period | Strategy total | Buy-and-hold total | Strategy CAGR | Buy-and-hold CAGR | Strategy max DD | Buy-and-hold max DD | Trades | Beat |
+|---|---|---|---|---|---|---|---|---|---|
+| `SPY` | 1993–2026 | +1,219% | +2,735% | 8.1% | 10.6% | -31% | -55% | 70 |  |
+| `QQQ` | 1999–2026 | +786% | +1,161% | 8.4% | 9.8% | -55% | -83% | 70 |  |
+| `^GSPC` | 1928–2026 | +22,492% | +37,342% | 5.7% | 6.2% | -54% | -86% | 206 |  |
+| `^TWII` | 1998–2026 | +469% | +335% | 6.2% | 5.2% | -28% | -66% | 72 | ✅ |
+| `000001.SS` | 1998–2026 | +566% | +194% | 6.8% | 3.8% | -44% | -72% | 68 | ✅ |
+| `AAPL` | 1981–2026 | +98,332% | +437,951% | 16.4% | 20.3% | -87% | -82% | 127 |  |
+| `NVDA` | 1999–2026 | +479,310% | +303,638% | 36.5% | 34.2% | -54% | -90% | 72 | ✅ |
+| `MSFT` | 1986–2026 | +27,767% | +669,297% | 15.1% | 24.6% | -69% | -69% | 109 |  |
+| `TLT` | 2003–2026 | +99% | +102% | 3.0% | 3.0% | -27% | -48% | 54 |  |
+| `GLD` | 2005–2026 | +497% | +662% | 8.7% | 9.9% | -36% | -46% | 48 |  |
+| `USO` | 2006–2026 | +83% | -67% | 3.1% | -5.4% | -71% | -98% | 59 | ✅ |
+| `EURUSD=X` | 2004–2026 | +17% | -9% | 0.7% | -0.4% | -22% | -40% | 42 | ✅ |
+
+**Observations**:
+
+- **Returns mostly trail buy-and-hold**: only 14 of 60 tickers beat it, and the median CAGR is about 1.8 percentage points lower. Assets with long uptrends (large US stocks, US indices) lag the most; MSFT's CAGR is 9.5 points lower, because after selling the strategy often misses the early part of the rebound.
+- **Drawdowns are clearly smaller**: max drawdown is smaller than buy-and-hold for 50 of 60 tickers, including all 14 ETFs; SPY's goes from -55% to -31%. Measured by CAGR ÷ max drawdown, the strategy beats buy-and-hold on 30 of 60 tickers.
+- **Most useful in sideways or falling markets**: the winners are mostly markets without a long one-way uptrend, such as Taiwan, Shanghai, Hang Seng, crude oil (USO) and FX.
+- Commodity futures are distorted by rollover jumps, and `^VIX` cannot be traded directly (the strategy loses 100%); treat both as reference only.
+- None of this includes **trading costs or taxes**; real results would be worse, especially for tickers with many trades.
+
+To reproduce: `uv run backtest.py --out results.csv` (numbers change as the data is updated).
+
+### Adding a strategy
+
+Add a file to `strategies/` (e.g. `strategies/my_rule.py`) that provides three things:
+
+```python
+import numpy as np
+import pandas as pd
+
+DESCRIPTION = "One-line description"
+PARAMS = {"window": 50}          # default parameters; override with --param window=100
+
+
+def signals(close: pd.Series, window: int = 50) -> pd.Series:
+    """Return a series with the same index as `close`, giving the desired
+    position after each day's close: 1 = long, 0 = flat, NaN = no new signal
+    (keep the current position). Use only data up to and including that day."""
+    sma = close.rolling(window).mean()
+    sig = pd.Series(np.nan, index=close.index)
+    sig[close > sma] = 1.0
+    sig[close < sma] = 0.0
+    return sig
+```
+
+Then run `uv run backtest.py --strategy my_rule`. `backtest.py` handles fill timing and performance metrics; a strategy only decides the signals.
+
+### Caveats when reading results
+
+- The zero-cost assumption flatters strategies that trade often; be careful with tickers that have many trades.
+- Continuous futures contracts jump at rollover, which can create false signals.
+- Indices such as `^VIX` cannot be bought directly; treat their results as reference only.
+- Individual stocks carry survivorship bias (see "Data source and caveats" above).
+
+## Tests
+
+```bash
+uv run pytest
+```
+
+The tests use synthetic data only: no network access and no downloaded data needed.
+
+- `tests/test_strategies.py`: for **every** strategy in `strategies/`, checks the interface, that outputs are only 1/0/NaN, and that there is no look-ahead; plus hand-computed cases for `sma_band`.
+- `tests/test_backtest.py`: fill timing (t+1 close), returns and max drawdown, zero costs, parameter parsing, and an end-to-end run of the whole command against a fake `data/` directory.
+
+After adding a strategy, run `uv run pytest`; the generic checks cover the new strategy automatically.

@@ -1,10 +1,19 @@
 [project]
 name = "trading-backtest"
 version = "0.1.0"
-description = "規則式交易回測練習：下載歷史日收盤價"
+description = "Rule-based trading backtests on historical daily closing prices"
 requires-python = ">=3.11"
 dependencies = [
     "yfinance>=0.2.50",
     "pandas>=2.0",
     "pyyaml>=6.0",
 ]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
