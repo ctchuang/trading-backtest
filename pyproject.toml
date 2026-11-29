@@ -1,0 +1,10 @@
+[project]
+name = "trading-backtest"
+version = "0.1.0"
+description = "規則式交易回測練習：下載歷史日收盤價"
+requires-python = ">=3.11"
+dependencies = [
+    "yfinance>=0.2.50",
+    "pandas>=2.0",
+    "pyyaml>=6.0",
+]

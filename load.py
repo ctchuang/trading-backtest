@@ -16,7 +16,7 @@ from download import DATA_DIR, safe_name
 def load_close(ticker: str, adjusted: bool = True) -> pd.Series:
     matches = list(DATA_DIR.glob(f"*/{safe_name(ticker)}.csv"))
     if not matches:
-        raise FileNotFoundError(f"找不到 {ticker}，請先執行 python download.py")
+        raise FileNotFoundError(f"找不到 {ticker}，請先執行 uv run download.py")
     df = pd.read_csv(matches[0], index_col="date", parse_dates=True)
     s = df["adj_close" if adjusted else "close"]
     s.name = ticker

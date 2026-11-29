@@ -4,18 +4,19 @@
 
 ## 安裝
 
+需要 [uv](https://docs.astral.sh/uv/)（`brew install uv` 或 `curl -LsSf https://astral.sh/uv/install.sh | sh`）。
+
 ```bash
-python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
+uv sync
 ```
 
 ## 下載資料
 
 ```bash
-python download.py                          # 全部標的、全部歷史
-python download.py --category fx commodities
-python download.py --tickers AAPL GC=F ^TWII
-python download.py --start 2000-01-01
+uv run download.py                          # 全部標的、全部歷史
+uv run download.py --category fx commodities
+uv run download.py --tickers AAPL GC=F ^TWII
+uv run download.py --start 2000-01-01
 ```
 
 標的清單在 `tickers.yaml`，直接改就能增減。結果寫到 `data/`（預設不進 git）：

@@ -1,10 +1,10 @@
 """下載日收盤價（Yahoo Finance，透過 yfinance）。
 
 用法：
-    python download.py                       # 下載 tickers.yaml 裡全部標的
-    python download.py --category fx         # 只下載某一類
-    python download.py --tickers AAPL GC=F   # 只下載指定代號
-    python download.py --start 2000-01-01    # 指定起始日（預設抓全部歷史）
+    uv run download.py                       # 下載 tickers.yaml 裡全部標的
+    uv run download.py --category fx         # 只下載某一類
+    uv run download.py --tickers AAPL GC=F   # 只下載指定代號
+    uv run download.py --start 2000-01-01    # 指定起始日（預設抓全部歷史）
 
 輸出：
     data/<類別>/<代號>.csv   欄位：date, close, adj_close

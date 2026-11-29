@@ -5,5 +5,6 @@
 - 目前不切 train/eval/test。
 - 範例規則：收盤價連續 3 天在 150 日 SMA 之上就買進，連續 3 天在之下就賣出。規則之後會換，寫回測時要讓規則容易替換。
 - 股票/ETF 用 `adj_close`；訊號出現後以**下一個交易日收盤價**成交；與買進持有比較。
-- 資料下載：`python download.py`，讀取：`load.py`。標的清單在 `tickers.yaml`。
+- 用 uv 管理套件與執行（`uv add`、`uv run`），不要用 pip。
+- 資料下載：`uv run download.py`，讀取：`load.py`。標的清單在 `tickers.yaml`。
 - 使用者用繁體中文溝通。
