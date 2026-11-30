@@ -7,8 +7,8 @@ import pytest
 
 import download
 import edgar
-import ndx_backtest
-import ndx_universe
+import index_backtest
+import index_universe
 
 # ---- edgar.py ----
 
@@ -50,7 +50,7 @@ def test_edgar_sends_user_agent_and_caches(tmp_path, monkeypatch):
     assert calls == ["test-agent contact@example.com"]  # second call served from the cache
 
 
-# ---- ndx_universe.py: parsing ----
+# ---- index_universe.py: parsing ----
 
 REPORT = """
 <table>
@@ -66,7 +66,7 @@ REPORT = """
 
 
 def test_parse_holdings_handles_both_layouts_and_skips_noise():
-    rows = ndx_universe.parse_holdings(REPORT)
+    rows = index_universe.parse_holdings(REPORT)
     assert [(r["name"], r["value"]) for r in rows] == [
         ("Apple, Inc.", 5000),
         ("Alphabet, Inc., Class A", 2000),
@@ -89,7 +89,7 @@ def test_parse_holdings_handles_both_layouts_and_skips_noise():
     ],
 )
 def test_company_of(name, expected):
-    assert ndx_universe.company_of(name) == expected
+    assert index_universe.company_of(name) == expected
 
 
 def holdings_frame():
@@ -108,14 +108,14 @@ def holdings_frame():
 
 
 def test_ranked_combines_share_classes():
-    r = ndx_universe.ranked(holdings_frame())
+    r = index_universe.ranked(holdings_frame())
     first = r[r["report_date"] == "2020-09-30"]
     assert list(first["company"]) == ["Apple", "Alphabet", "Celgene", "Microsoft", "Intel"]
     assert first.loc[first["company"] == "Alphabet", "value"].item() == 390
 
 
 def test_yearly_top_fills_gaps_and_keeps_them_visible():
-    top = ndx_universe.yearly_top(ndx_universe.ranked(holdings_frame()), 3, {"AAPL", "GOOGL", "MSFT", "INTC"})
+    top = index_universe.yearly_top(index_universe.ranked(holdings_frame()), 3, {"AAPL", "GOOGL", "MSFT", "INTC"})
     y2020 = top[top["report_date"] == "2020-09-30"]
     assert list(y2020.loc[y2020["included"], "ticker"]) == ["AAPL", "GOOGL", "MSFT"]
     assert list(y2020.loc[~y2020["included"], "company"]) == ["Celgene"]
@@ -125,7 +125,7 @@ def test_yearly_top_rejects_unmapped_companies_that_would_be_picked():
     h = holdings_frame()
     h.loc[0, "name"] = "Unknown Widgets, Inc."
     with pytest.raises(ValueError, match="Unknown Widgets"):
-        ndx_universe.yearly_top(ndx_universe.ranked(h), 3, {"AAPL", "GOOGL", "MSFT", "INTC"})
+        index_universe.yearly_top(index_universe.ranked(h), 3, {"AAPL", "GOOGL", "MSFT", "INTC"})
 
 
 def test_membership_switches_on_the_list_date():
@@ -137,7 +137,7 @@ def test_membership_switches_on_the_list_date():
         }
     )
     idx = pd.bdate_range("2020-09-29", "2021-10-01")
-    m = ndx_universe.membership(top, idx)
+    m = index_universe.membership(top, idx)
     assert not m.loc["2020-09-29"].any()  # before the first list
     assert m.loc["2020-09-30", ["AAPL", "INTC"]].all() and not m.loc["2020-09-30", "MSFT"]
     assert m.loc["2021-09-30", ["AAPL", "MSFT"]].all() and not m.loc["2021-09-30", "INTC"]
@@ -148,6 +148,7 @@ def test_reports_lists_annual_reports(tmp_path, monkeypatch):
         "filings": {
             "recent": {
                 "form": ["N-30B-2", "497", "N-30B-2", "N-30B-2"],
+                "filingDate": ["2021-12-29", "2021-08-01", "2006-04-25", "2020-12-23"],
                 "reportDate": ["2021-09-30", "2021-06-30", "2005-09-30", "2020-09-30"],
                 "accessionNumber": ["0001-21-000001", "x", "y", "0001-20-000002"],
                 "primaryDocument": ["a.htm", "b.htm", "c.txt", "d.htm"],
@@ -155,16 +156,16 @@ def test_reports_lists_annual_reports(tmp_path, monkeypatch):
         }
     }
     monkeypatch.setattr(edgar, "get", lambda url: json.dumps(sub).encode())
-    r = ndx_universe.reports()
+    r = index_universe.reports("ndx")
     assert [x["report_date"] for x in r] == ["2020-09-30", "2021-09-30"]
     assert r[0]["url"].endswith("/1067839/000120000002/d.htm")
 
 
-# ---- ndx_backtest.py end to end on fake data ----
+# ---- index_backtest.py end to end on fake data ----
 
 
 @pytest.fixture
-def fake_ndx(tmp_path, monkeypatch):
+def fake_index_data(tmp_path, monkeypatch):
     monkeypatch.setattr(download, "DATA_DIR", tmp_path)
     prices = tmp_path / "ndx" / "prices"
     prices.mkdir(parents=True)
@@ -187,13 +188,71 @@ def fake_ndx(tmp_path, monkeypatch):
     return tmp_path
 
 
-def test_ndx_backtest_end_to_end(fake_ndx, capsys):
-    readme = fake_ndx / "README.md"
-    readme.write_text(f"Intro\n{ndx_backtest.START_MARK}\nPLACEHOLDER\n{ndx_backtest.END_MARK}\nTail\n")
-    assert ndx_backtest.main(["--start", "2019-01-02", "--readme", str(readme)]) == 0
+def test_index_backtest_end_to_end(fake_index_data, capsys):
+    readme = fake_index_data / "README.md"
+    start, end = index_backtest.marks("ndx")
+    readme.write_text(f"Intro\n{start}\nPLACEHOLDER\n{end}\nTail\n")
+    assert index_backtest.main(["--index", "ndx", "--start", "2019-01-02", "--readme", str(readme)]) == 0
     out = capsys.readouterr().out
-    assert "C: blended momentum 3/6/12 months, top 2, weekly" in out and "QQQ buy-and-hold" in out
+    assert "C: blended momentum 3/6/12 months, top 2, weekly" in out and "QQQ buy-and-hold (Nasdaq-100)" in out
     text = readme.read_text()
     assert "PLACEHOLDER" not in text and text.startswith("Intro") and text.endswith("Tail\n")
     assert "| 2018-09-30 | Gone (3) | CCC (4) |" in text
     assert "Momentum robustness" in text
+
+
+TEXT_REPORT = """
+<Table>
+<Caption>
+         COMMON STOCKS              SHARES          VALUE
+<S>                               <C>          <C>
+Exxon Mobil Corp. ..............  28,433,797   $ 1,907,907,779
+Electronic Data Systems
+  Corp. ........................   2,467,684        60,507,612
+Fiserv, Inc. *..................     835,897        39,362,390
+</Table>
+
+<Table>
+<Caption>
+                                  FOR THE YEAR ENDED
+<S>                               <C>
+NET INVESTMENT INCOME.............    995,302,694
+</Table>
+"""
+
+
+def test_parse_text_holdings():
+    rows = index_universe.parse_holdings(TEXT_REPORT)
+    assert [(r["name"], r["shares"], r["value"]) for r in rows] == [
+        ("Exxon Mobil Corp", 28433797, 1907907779),
+        ("Electronic Data Systems Corp", 2467684, 60507612),  # name wrapped onto a second line
+        ("Fiserv, Inc.", 835897, 39362390),
+    ]
+
+
+def test_spy_reports_are_dated_by_filing_date(monkeypatch):
+    sub = {
+        "filings": {
+            "recent": {
+                "form": ["N-30D", "N-30D", "N-30D", "N-30D"],
+                "filingDate": ["2015-11-30", "2015-06-03", "2014-12-01", "2013-11-29"],
+                "reportDate": ["2015-09-30", "2015-03-31", "2013-09-30", "2013-09-30"],  # 2014 filing mislabeled on EDGAR
+                "accessionNumber": ["a-1", "b-2", "c-3", "d-4"],
+                "primaryDocument": ["x.htm", "y.htm", "z.htm", "w.htm"],
+            }
+        }
+    }
+    monkeypatch.setattr(edgar, "get", lambda url: json.dumps(sub).encode())
+    r = index_universe.reports("spx")
+    assert [x["report_date"] for x in r] == ["2013-09-30", "2014-09-30", "2015-09-30"]
+    assert r[1]["url"].endswith("/884394/c3/z.htm")
+
+
+def test_unknown_index():
+    with pytest.raises(ValueError):
+        index_universe.index_dir("dax")
+
+
+def test_gaps_table_without_gaps():
+    top = pd.DataFrame({"report_date": ["2020-09-30"], "company": ["A"], "ticker": ["AAA"], "rank": [1], "included": [True]})
+    assert index_backtest.gaps_table(top).startswith("None")

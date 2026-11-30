@@ -34,8 +34,8 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = ROOT / "data"
-# Folders under data/ owned by other tools (ndx_universe.py, edgar.py); never pruned here.
-RESERVED_DIRS = {"ndx", "edgar_cache"}
+# Folders under data/ owned by other tools (index_universe.py, edgar.py); never pruned here.
+RESERVED_DIRS = {"ndx", "spx", "edgar_cache"}
 
 
 def load_tickers(path: Path) -> dict[str, dict[str, str]]:

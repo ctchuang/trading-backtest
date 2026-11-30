@@ -6,7 +6,7 @@ fills, positions drift with prices. Weights in a row sum to at most 1; the rest 
 
 Strategies here take an optional `member` table (date x ticker, True when the ticker may be
 held that day) so they can run on a universe that changes over time, such as the yearly
-Nasdaq-100 top 20 from ndx_universe.py. Rebalance days always include the days the universe
+Nasdaq-100 or S&P 500 top 20 from index_universe.py. Rebalance days always include the days the universe
 changes, so a stock that leaves the universe is sold at the next close.
 """
 
