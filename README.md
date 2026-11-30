@@ -20,7 +20,11 @@ uv run pytest                                          # run the tests
 | `backtest.py` | Backtest runner |
 | `strategies/` | Trading strategies, one file per strategy |
 | `rotation.py` | Rotation backtest: hold one ticker at a time and switch on buy signals |
-| `metrics.py` | Performance metrics shared by `backtest.py` and `rotation.py` |
+| `metrics.py` | Performance metrics shared by the backtests |
+| `portfolio.py` | Multi-stock backtests driven by target weights: momentum, equal weight, rotation |
+| `edgar.py` | Minimal SEC EDGAR client (needs `SEC_USER_AGENT`) |
+| `ndx_universe.py` | Builds the yearly Nasdaq-100 top-20 universe from QQQ annual reports |
+| `ndx_backtest.py` | Runs the strategies on that point-in-time universe |
 | `report.py` | Turns a results CSV into Markdown tables (used for this README) |
 | `tests/` | Tests (pytest, synthetic data only) |
 | `.github/workflows/test.yml` | CI: lint, format check and tests on every push |
@@ -247,7 +251,7 @@ Then run `uv run backtest.py --strategy my_rule`. `backtest.py` handles fill tim
 - The zero-cost assumption flatters strategies that trade often; be careful with tickers that have many trades.
 - Cash earns no interest while the strategy is flat, which understates the strategy (see TODO).
 - Only one parameter set has been tested, so the results may depend on that choice (see TODO).
-- **Hindsight in the ticker list**: the stocks were picked in 2026 and include today's winners (NVDA, AAPL, MSFT). An investor in 2007 could not have known to buy them, so their buy-and-hold results flatter buy-and-hold.
+- **Hindsight in the ticker list**: the stocks were picked in 2026 and include today's winners (NVDA, AAPL, MSFT). An investor in 2007 could not have known to buy them, so their buy-and-hold results flatter buy-and-hold. See "Point-in-time universe" below for the same strategies without this bias.
 - Continuous futures contracts jump at rollover, which can create false signals.
 - Indices such as `^VIX` cannot be bought directly; treat their results as reference only.
 - Individual stocks carry survivorship bias (see "Data source and caveats" above).
@@ -326,7 +330,92 @@ Share of days each stock was held (%):
 - **Typical windows trail the equal-weight benchmark.** Apart from 150 days, the rotation's CAGR and Sharpe ratio are both below simply holding all the stocks.
 - **Shorter windows trade much more.** 50 days switches about twice as often as 150 days and has the deepest drawdown; 200 days trades least but sits in cash much longer and earns the least. With trading costs, the 50-day version would fall further behind.
 - **Holdings are spread out.** No single stock dominates; the portfolio cycles through all 12, with defensive names (XOM, WMT, JPM, KO) held about as often as the tech winners.
-- **Hindsight**: the 12 stocks were picked in 2026, which flatters both the rotation and the equal-weight benchmark. Compare the rotation with the benchmarks rather than reading the absolute returns.
+- **Hindsight decides this result.** The 12 stocks were picked in 2026, which flatters both the rotation and the equal-weight benchmark. On a point-in-time universe (the Nasdaq-100's top 20 each year, see below) the same rotation earns about nothing over 20 years, so do not rely on these numbers.
+
+## Point-in-time universe: Nasdaq-100 top 20
+
+The 12 stocks above were picked with hindsight. To test the strategies without that bias, `ndx_universe.py` rebuilds the universe every year from what was known at the time: the **20 largest Nasdaq-100 companies on September 30** of each year, taken from the annual reports of the Invesco QQQ Trust on SEC EDGAR. Each list is used from that day until the next one, so strategies only pick from companies that were top 20 when they traded.
+
+```bash
+export SEC_USER_AGENT="trading-backtest your-email@example.com"   # SEC requires a contact; set your own
+uv run ndx_universe.py                          # parse 20 QQQ reports, rank companies, download prices into data/ndx/
+uv run ndx_backtest.py                          # results, 2007-01-01 to today
+uv run ndx_backtest.py --readme README.md       # refresh the generated block below
+```
+
+How the universe is built:
+
+- QQQ's annual report (Form N-30B-2) lists every holding with its market value on September 30. QQQ holds the Nasdaq-100 at index weights, so ranking its holdings gives the index's largest members. Share classes of one company (e.g. Alphabet A and C) are combined.
+- Holding names are mapped to Yahoo tickers in `ndx_universe.py` (`MAP`), including renames (Facebook → META, priceline → BKNG, Research In Motion → BB) and listings whose ticker now belongs to a different company (the old Dell and News Corp), which are treated as unavailable.
+- Companies without usable Yahoo prices (acquired, taken private or bankrupt) are left out and the next ranks fill in; the generated block below lists every gap.
+
+Strategies (all on that year's top 20, next-day fills, dividends included via `adj_close`, zero costs unless noted):
+
+- **Rotation**: the rotation from the previous section (switch on every new `sma_band` buy signal; cash on the holding's sell signal), restricted to members; a holding that leaves the top 20 is sold.
+- **A: momentum**: every week, hold the member with the highest 12-month (252 trading days) return.
+- **B: blended momentum, top 1**: every week, rank members by 3-, 6- and 12-month return, average the three percentile ranks and hold the best one, so no single lookback decides.
+- **C: blended momentum, top 2**: as B, holding the best two at 50% each.
+- **Equal weight top 20**: rebalanced monthly. Benchmark: QQQ buy-and-hold.
+
+### Results, 2007–2026
+
+<!-- ndx:start -->
+_Generated by `ndx_backtest.py`: yearly Nasdaq-100 top 20, 2007-01-03 to 2026-11-30._
+
+| Strategy | Total return | CAGR | Max drawdown | Volatility | Sharpe | CAGR 2007–2016 | CAGR 2017– | CAGR with 0.1% costs |
+|---|---|---|---|---|---|---|---|---|
+| Rotation, SMA 150 (switch on every buy signal) | +0% | 0.0% | -61% | 27% | 0.14 | -1.2% | 1.2% | -4.8% |
+| A: momentum 12 months, top 1, weekly | +6,497% | 23.4% | -65% | 46% | 0.69 | 24.4% | 22.6% | 21.2% |
+| B: blended momentum 3/6/12 months, top 1, weekly | +6,313% | 23.2% | -62% | 43% | 0.70 | 17.9% | 28.9% | 19.8% |
+| C: blended momentum 3/6/12 months, top 2, weekly | +8,182% | 24.8% | -45% | 35% | 0.81 | 17.4% | 32.9% | 21.8% |
+| Equal weight top 20, monthly | +1,901% | 16.2% | -51% | 23% | 0.78 | 12.9% | 19.6% | 16.1% |
+| QQQ buy-and-hold (Nasdaq-100) | +1,675% | 15.5% | -53% | 22% | 0.76 | 11.6% | 19.5% |  |
+
+Momentum robustness, CAGR by lookback (trading days) and number of stocks held:
+
+| Rebalance | Lookback | top 1 | top 2 | top 3 | top 5 |
+|---|---|---|---|---|---|
+| weekly | 63 | 15.0% | 20.0% | 20.7% | 19.3% |
+| weekly | 126 | 22.3% | 16.7% | 20.0% | 19.2% |
+| weekly | 189 | 24.3% | 24.4% | 20.2% | 18.8% |
+| weekly | 252 | 23.4% | 30.1% | 25.0% | 21.6% |
+| monthly | 63 | 14.0% | 13.7% | 19.8% | 20.5% |
+| monthly | 126 | 18.8% | 24.9% | 21.6% | 21.1% |
+| monthly | 189 | 32.4% | 24.3% | 23.5% | 19.7% |
+| monthly | 252 | 22.1% | 24.7% | 26.3% | 22.9% |
+
+Rotation by SMA window, CAGR: 50 days 5.8%, 100 days -1.6%, 125 days 3.5%, 150 days 0.0%, 175 days 0.6%, 200 days 2.3%.
+
+Companies ranked in the top 20 without usable prices (acquired, taken private or bankrupt), and the next ranks that took their place:
+
+| List date | Not included (rank) | Filled in by (rank) |
+|---|---|---|
+| 2006-09-30 | Sears Holdings (13), Genzyme (14), Dell (old) (19), Electronic Arts (20) | BIIB (22), PCAR (23), NTAP (26), AMAT (27) |
+| 2007-09-30 | Celgene (15), Dell (old) (20) | BIIB (21), WYNN (25) |
+| 2008-09-30 | Celgene (12), Genzyme (14), DIRECTV (16), Activision Blizzard (19) | BIIB (22), PCAR (23), SBUX (24), COST (25) |
+| 2009-09-30 | Celgene (13), DIRECTV (17), Genzyme (18), Express Scripts (19), 21st Century Fox (old News Corp) (20) | ADBE (21), BIIB (22), PCAR (23), GEN (25), ADP (26) |
+| 2010-09-30 | DIRECTV (13), Celgene (14), Express Scripts (19), Genzyme (20) | PCAR (21), CTSH (22), NTAP (24), BKNG (25) |
+| 2011-09-30 | DIRECTV (13), Celgene (16), 21st Century Fox (old News Corp) (17), Dell (old) (20) | ADP (21), VOD (22), BIIB (23), BKNG (24) |
+| 2012-09-30 | Express Scripts (13), 21st Century Fox (old News Corp) (17), Celgene (19), DIRECTV (20) | BIDU (21), TXN (22), BKNG (23), ADP (24) |
+| 2013-09-30 | Celgene (14), 21st Century Fox (old News Corp) (18), Express Scripts (19) | TXN (21), BIDU (22), VOD (24) |
+| 2014-09-30 | Celgene (14), Express Scripts (20) | TXN (21), AVGO (23) |
+| 2015-09-30 | Walgreens (11), Celgene (13) | TXN (23), REGN (24) |
+| 2016-09-30 | Walgreens (13), Celgene (14) | AVGO (21), COST (22) |
+| 2017-09-30 | Celgene (10), Walgreens (18) | PYPL (21), QCOM (22) |
+<!-- ndx:end -->
+
+**Observations** (written by hand; see the tables above for the current numbers):
+
+- **The rotation fails on a point-in-time universe.** It earns roughly nothing over 20 years and loses money once trading costs are included, for every SMA window. With 20 stocks there are about twice as many new buy signals as with the 12 hand-picked stocks, so it switches every couple of weeks and gets whipsawed. Its strong result on the 12 stocks came from hindsight and luck.
+- **Momentum survives.** All three momentum strategies beat QQQ and the equal-weight top 20 by a wide margin, in both halves of the period and after 0.1% costs, and most lookback / stock-count combinations in the robustness table beat QQQ too.
+- **But it is much riskier.** Holding one stock (A, B) roughly doubles volatility and drawdowns approach -65%, so the Sharpe ratio is no better than QQQ's. Holding two (C) is the only momentum version that beats QQQ on both return and Sharpe, with a smaller drawdown.
+- **Hindsight inflated the earlier numbers.** The same momentum strategies earned far more on the 12 hand-picked stocks; the difference is roughly the size of the selection bias.
+
+Limitations:
+
+- 2006–2017 lists miss 2–5 companies a year that Yahoo cannot price (mostly acquisitions such as Celgene, Express Scripts and DIRECTV; Sears went bankrupt), see the gaps table. Acquired companies usually ended at a premium, so the gaps do not obviously favour any strategy, but early-year numbers carry extra uncertainty.
+- Ranks use Nasdaq-100 index weights (modified market cap), which can differ slightly from pure market-cap ranks near 20th place.
+- Momentum turns the portfolio over 18–28 times a year; real costs (spreads, taxes) would reduce returns more than the 0.1% column shows.
 
 ## Tests and development
 
@@ -344,6 +433,8 @@ The tests use synthetic data only: no network access and no downloaded data need
 - `tests/test_load.py`: loading adjusted and raw closes, symbol-to-file mapping, missing and ambiguous tickers, wide tables.
 - `tests/test_report.py`: the generated tables and key numbers, and rewriting only the marked block of the README.
 - `tests/test_rotation.py`: the switching rule, next-day fills, going to cash, picking the highest score among same-day buys, parameter sweeps, writing the README block, and a check that a one-ticker rotation matches the single-ticker backtest exactly.
+- `tests/test_portfolio.py`: the weights engine (next-day fills, drift, cash, costs, matching the single-ticker backtest), rebalance calendars, momentum / blended momentum / equal weight, rebalancing when the universe changes, and the rotation matching `rotation.py`.
+- `tests/test_ndx.py`: the EDGAR client (User-Agent, caching), parsing QQQ reports in both table layouts, mapping names to tickers, ranking and gap filling, yearly membership, and an end-to-end run of `ndx_backtest.py` on fake data.
 
 After adding a strategy, run `uv run pytest`; the generic checks cover the new strategy automatically.
 
@@ -351,4 +442,9 @@ After adding a strategy, run `uv run pytest`; the generic checks cover the new s
 
 - **Interest on cash while flat**: the strategy is out of the market about a third of the time and currently earns 0% then. Use the 13-week US Treasury bill yield (`^IRX` on Yahoo Finance) as the return on cash, and use it as the risk-free rate in the Sharpe ratio. This matters most after 2022, when T-bill yields were 4–5%.
 - **Parameter sweep**: `rotation.py --sweep` already compares values of one parameter (see the SMA window results above), but `backtest.py` still uses a single parameter set (150-day SMA, 1% band, 3 days). Add a grid (e.g. window 50/100/150/200, band 0/1%/2%, days 1/3/5) for both, over the same window, and report how stable the conclusions are, to avoid reading too much into one lucky or unlucky choice.
-- **Stock-pool selection bias**: the 12 US stocks were picked in 2026 and include today's biggest winners (NVDA, AAPL, AMZN, MSFT), so every result on them, especially the rotation and its equal-weight benchmark, is flattered by hindsight. Use a point-in-time universe instead, for example the Dow 30 or the S&P 500 top 20 by market value as of the start date (2007-01-01), including companies that were later acquired, delisted or went bankrupt. This needs historical index membership and prices of delisted stocks, which Yahoo Finance does not provide; possible sources are published historical constituent lists plus a data vendor with delisted prices (e.g. Norgate Data, CRSP).
+- **Stock-pool selection bias (partly solved)**:
+  - Done: the yearly Nasdaq-100 top 20 from QQQ annual reports (see "Point-in-time universe") tests the strategies without hindsight in the stock list.
+  - Still open: 2006–2017 lists miss 2–5 companies a year that were later acquired, taken private or went bankrupt, because Yahoo Finance has no prices for delisted stocks. Filling them needs a data vendor with delisted prices and historical index membership (e.g. Norgate Data, CRSP).
+  - Still open: ranks use Nasdaq-100 index weights rather than pure market cap; historical shares outstanding (e.g. from SEC XBRL filings, from about 2009) would allow true market-cap ranks.
+  - Still open: the results on the 12 hand-picked stocks (single-ticker examples and the rotation section) keep their hindsight bias; read them together with the point-in-time results.
+  - Idea: repeat the test on other point-in-time universes (e.g. S&P 500 top 20 or the Dow 30) to see whether momentum holds outside the Nasdaq-100.

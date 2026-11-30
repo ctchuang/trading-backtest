@@ -34,6 +34,8 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = ROOT / "data"
+# Folders under data/ owned by other tools (ndx_universe.py, edgar.py); never pruned here.
+RESERVED_DIRS = {"ndx", "edgar_cache"}
 
 
 def load_tickers(path: Path) -> dict[str, dict[str, str]]:
@@ -185,7 +187,7 @@ def prune_stale_files(manifest: pd.DataFrame) -> list[Path]:
     keep |= {DATA_DIR / f"closes_{cat}.csv" for cat in manifest["category"].unique()}
     removed = []
     for path in sorted(DATA_DIR.glob("*/*.csv")) + sorted(DATA_DIR.glob("closes_*.csv")):
-        if path not in keep:
+        if path not in keep and path.parent.name not in RESERVED_DIRS:
             path.unlink()
             removed.append(path)
     return removed

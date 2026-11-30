@@ -163,3 +163,12 @@ def test_spike_filter_keeps_first_and_last_rows():
     # Edge rows have only one neighbour, so a bad first/last print is NOT removed (documented limitation)
     df = download.clean(prices([1.8, 30.0, 30.1, 30.2, 1.8]))
     assert list(df["close"]) == [1.8, 30.0, 30.1, 30.2, 1.8]
+
+
+def test_full_run_keeps_reserved_folders(fake_env):
+    tmp_path, cfg = fake_env
+    ndx = tmp_path / "data" / "ndx"
+    ndx.mkdir(parents=True)
+    (ndx / "AAPL.csv").write_text("date,close,adj_close\n")
+    assert download.main(["--config", str(cfg)]) == 0
+    assert (ndx / "AAPL.csv").exists()
