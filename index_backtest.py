@@ -4,6 +4,9 @@ Usage:
     uv run index_universe.py --index ndx                     # once: build data/ndx/ (needs SEC_USER_AGENT)
     uv run index_backtest.py --index ndx                     # results table, 2007-01-01 to today
     uv run index_backtest.py --index spx --readme README.md  # also write the tables into README.md
+    uv run index_backtest.py --index ndx --picks point-in-time-C   # what strategy C holds after the latest close
+
+--picks needs the strategy name and refuses to run on prices that are not up to date.
 
 Every strategy only picks from that year's top 20 (the list dated Sept 30 applies from that
 day until the next list), signals use each stock's full history, decisions after a close are
@@ -20,6 +23,7 @@ from pathlib import Path
 import pandas as pd
 
 import index_universe
+import market_calendar
 import portfolio
 from metrics import performance
 from report import replace_block
@@ -34,14 +38,164 @@ SPLIT = "2017-01-01"  # second-half start for the sub-period columns
 COST = 0.001  # 0.1% per buy or sell for the cost column
 
 
+def _lookbacks(spec: str) -> tuple[int, ...]:
+    return tuple(int(x) for x in spec.split("/"))
+
+
+# Strategy kinds: default parameters and how to build target weights from them.
+KINDS = {
+    "momentum": {
+        "defaults": {"lookback": 252, "k": 1, "freq": "W"},
+        "build": lambda c, m, start, p: portfolio.momentum(c, m, p["lookback"], p["k"], p["freq"]),
+    },
+    "blend": {
+        "defaults": {"lookbacks": "63/126/252", "k": 1, "freq": "W"},
+        "build": lambda c, m, start, p: portfolio.blend_momentum(c, m, _lookbacks(p["lookbacks"]), p["k"], p["freq"]),
+    },
+    "rotation": {
+        "defaults": {"window": 150, "band": 0.01, "days": 3},
+        "build": lambda c, m, start, p: portfolio.rotation(c, m, start, p["window"], p["band"], p["days"]),
+    },
+    "equal": {
+        "defaults": {"freq": "M"},
+        "build": lambda c, m, start, p: portfolio.equal_weight(c, m, p["freq"]),
+    },
+}
+
+# The strategies of the results table: name -> (label, kind, parameters different from the defaults).
+PRESETS = {
+    "rotation": ("Rotation, SMA 150 (switch on every buy signal)", "rotation", {}),
+    "A": ("A: momentum 12 months, top 1, weekly", "momentum", {}),
+    "B": ("B: blended momentum 3/6/12 months, top 1, weekly", "blend", {"k": 1}),
+    "C": ("C: blended momentum 3/6/12 months, top 2, weekly", "blend", {"k": 2}),
+    "equal": ("Equal weight top 20, monthly", "equal", {}),
+}
+
+
+def resolve(name: str) -> tuple[str, dict]:
+    """(kind, parameters) of a strategy of the results table: A, B, C, rotation or equal."""
+    if name not in PRESETS:
+        raise SystemExit(f"Unknown strategy {name!r}; use one of {list(PRESETS)}")
+    _, kind, preset = PRESETS[name]
+    return kind, {**KINDS[kind]["defaults"], **preset}
+
+
+def build(kind: str, params: dict, closes, member, start) -> pd.DataFrame:
+    return KINDS[kind]["build"](closes, member, start, params)
+
+
 def strategies(closes, member, start) -> dict[str, pd.DataFrame]:
+    out = {}
+    for name, (label, _, _) in PRESETS.items():
+        kind, params = resolve(name)
+        out[label] = build(kind, params, closes, member, start)
+    return out
+
+
+def ranking(kind: str, params: dict, closes: pd.DataFrame, member: pd.DataFrame) -> pd.DataFrame:
+    """The members on the latest close with the numbers the strategy ranks them by."""
+    last = closes.index[-1]
+    members = list(member.columns[member.loc[last]])
+    px = closes[members]
+    if kind == "momentum":
+        lb = params["lookback"]
+        df = pd.DataFrame({f"return {lb}d %": (px.iloc[-1] / px.shift(lb).iloc[-1] - 1) * 100})
+        df["score"] = df.iloc[:, 0]
+    elif kind == "blend":
+        df = pd.DataFrame({f"return {lb}d %": (px.iloc[-1] / px.shift(lb).iloc[-1] - 1) * 100 for lb in _lookbacks(params["lookbacks"])})
+        df["score"] = sum(df[c].rank(pct=True) for c in df.columns) / len(df.columns)
+    elif kind == "rotation":
+        from strategies import sma_band
+
+        df = pd.DataFrame(
+            {
+                f"% above SMA {params['window']}": {t: sma_band.score(px[t].dropna(), params["window"]).iloc[-1] * 100 for t in members},
+                "signal": {
+                    t: {1.0: "long", 0.0: "flat"}.get(
+                        sma_band.signals(px[t].dropna(), params["window"], params["band"], params["days"]).ffill().iloc[-1], "none"
+                    )
+                    for t in members
+                },
+            }
+        )
+        df["score"] = df.iloc[:, 0]
+    else:
+        df = pd.DataFrame({"score": 1.0}, index=members)
+    return df.sort_values("score", ascending=False)
+
+
+# Strategies offered by --picks: CLI name -> preset of the results table. Only C, the one result that
+# held up on the Nasdaq-100, is offered; the full name avoids clashing with other strategies later.
+PICK_STRATEGIES = {"point-in-time-C": "C"}
+
+
+def check_fresh(closes: pd.DataFrame, member: pd.DataFrame, index: str, now=None) -> None:
+    """Stop unless every current member's latest price is the latest completed trading session."""
+    last_day = closes.index[-1]
+    current = list(member.columns[member.loc[last_day]])
+    last_dates = pd.Series({t: closes[t].last_valid_index() for t in current})
+    expected, bad = market_calendar.stale_tickers(last_dates, now)
+    if bad.empty:
+        return
+    old = bad[bad < expected]
+    new = bad[bad > expected]
+    lines = [f"Prices are not up to date: the latest completed trading session is {expected.date()}."]
+    if len(old):
+        lines.append("Older prices: " + ", ".join(f"{t} ({d.date()})" for t, d in old.items()) + ".")
+    if len(new):
+        lines.append("Unfinished intraday prices: " + ", ".join(f"{t} ({d.date()})" for t, d in new.items()) + ".")
+    lines.append(f"Run `uv run index_universe.py --index {index}` after the market close, then try again.")
+    raise SystemExit("\n".join(lines))
+
+
+def picks(name: str, closes, member, start="2007-01-01") -> dict:
+    """Holdings of a strategy after the latest close, plus the ranking behind them."""
+    kind, params = resolve(name)
+    w = build(kind, params, closes, member, start).dropna(how="all")
+    latest = w.iloc[-1]
     return {
-        "Rotation, SMA 150 (switch on every buy signal)": portfolio.rotation(closes, member, start),
-        "A: momentum 12 months, top 1, weekly": portfolio.momentum(closes, member, 252, 1, "W"),
-        "B: blended momentum 3/6/12 months, top 1, weekly": portfolio.blend_momentum(closes, member, k=1, freq="W"),
-        "C: blended momentum 3/6/12 months, top 2, weekly": portfolio.blend_momentum(closes, member, k=2, freq="W"),
-        "Equal weight top 20, monthly": portfolio.equal_weight(closes, member, "M"),
+        "name": name,
+        "kind": kind,
+        "params": params,
+        "decision_date": w.index[-1],
+        "last_close": closes.index[-1],
+        "holdings": latest[latest > 0].sort_values(ascending=False),
+        "ranking": ranking(kind, params, closes, member),
     }
+
+
+def print_picks(res: dict, top: pd.DataFrame, index: str) -> None:
+    names = dict(zip(top["ticker"], top["company"], strict=True))
+    cfg = index_universe.INDEXES[index]
+    print(f"{cfg['name']} top 20, list dated {top['report_date'].max()}; latest close {res['last_close'].date()}")
+    print(f"Strategy: {PRESETS[res['name']][0]}\n")
+    if res["holdings"].empty:
+        print(f"Holdings after the {res['decision_date'].date()} close: cash")
+    else:
+        held = ", ".join(f"{t} ({names.get(t, t)}) {w:.0%}" for t, w in res["holdings"].items())
+        print(f"Holdings after the {res['decision_date'].date()} close: {held}")
+    r = res["ranking"].copy()
+    r.insert(0, "company", [names.get(t, t) for t in r.index])
+    with pd.option_context("display.width", 200, "display.float_format", "{:,.2f}".format):
+        print("\nRanking on the latest close:")
+        print(r.head(10).to_string())
+    if index == "spx":
+        print("\nNote: in the S&P 500 backtest this strategy did not beat SPY after costs; treat the pick as reference only.")
+    if res["kind"] == "rotation":
+        print("\nThe rotation holds the stock with the most recent new buy signal, not the top of this list; the % above")
+        print("the SMA only breaks ties between buy signals on the same day.")
+    last = res["last_close"]
+    fill = (last + market_calendar.TRADING_DAY).date()
+    if res["params"].get("freq") == "W":
+        if (last + market_calendar.TRADING_DAY).isocalendar().week != last.isocalendar().week:
+            print(f"\n{last.date()} is the last trading day of its week, so this is the strategy's decision;")
+            print(f"it is filled at the {fill} close.")
+        else:
+            print(f"\nThe strategy decides on the last trading day of each week; {last.date()} is not, so this pick is provisional")
+            print("and can change by the end of the week.")
+    else:
+        print(f"\nFilled at the {fill} close.")
+    print("Not investment advice.")
 
 
 def sub_cagr(equity: pd.Series) -> float:
@@ -156,10 +310,19 @@ def main(argv=None) -> int:
     p.add_argument("--start", default="2007-01-01", help="start date (default 2007-01-01)")
     p.add_argument("--end", help="end date, inclusive (default: latest data)")
     p.add_argument("--readme", help="write the tables into this file between the <index>:start/end markers")
+    p.add_argument(
+        "--picks",
+        choices=list(PICK_STRATEGIES),
+        help="show what a strategy holds after the latest close instead of the results; needs up-to-date prices",
+    )
     args = p.parse_args(argv)
 
     cfg = index_universe.INDEXES[args.index]
     top, closes, member, benchmark = load(args.index)
+    if args.picks:
+        check_fresh(closes, member, args.index)
+        print_picks(picks(PICK_STRATEGIES[args.picks], closes, member, args.start), top, args.index)
+        return 0
     table = run_all(closes, member, benchmark, args.start, args.end, f"{cfg['benchmark']} buy-and-hold ({cfg['name']})")
     grid = momentum_grid(closes, member, args.start, args.end)
     windows = rotation_windows(closes, member, args.start, args.end)

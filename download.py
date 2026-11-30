@@ -23,7 +23,10 @@ A full run makes data/ match tickers.yaml: files of tickers no longer listed are
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
+import logging
 import sys
 import time
 import urllib.request
@@ -34,6 +37,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = ROOT / "data"
+ATTEMPTS = 3  # tries per ticker
 # Folders under data/ owned by other tools (index_universe.py, edgar.py); never pruned here.
 RESERVED_DIRS = {"ndx", "spx", "edgar_cache"}
 
@@ -61,7 +65,12 @@ def fetch_yahoo(ticker: str, start: str | None, end: str | None) -> pd.DataFrame
             kwargs["end"] = (pd.Timestamp(end) + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
     else:
         kwargs["period"] = "max"  # with only `end`, download() trims the tail
-    raw = yf.Ticker(ticker).history(**kwargs)
+    # yfinance prints and logs its own warnings on every failed request ("possibly delisted",
+    # "Cookie/crumb fetch failed", HTTP 404) even when a retry then succeeds; keep them quiet and
+    # let download() report retries and failures.
+    logging.getLogger("yfinance").setLevel(logging.CRITICAL)
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        raw = yf.Ticker(ticker).history(**kwargs)
     if raw is None or raw.empty:
         return pd.DataFrame(columns=["close", "adj_close"])
     df = pd.DataFrame(
@@ -150,18 +159,20 @@ def download(cats: dict[str, dict[str, str]], start, end, fetcher=None, pause=0.
             print(f"[{cat}] {ticker} ({desc}) ...", end=" ", flush=True)
             status = "ok"
             df = pd.DataFrame()
-            for attempt in range(3):
+            for attempt in range(ATTEMPTS):
                 try:
                     df = clean(fetcher(ticker, start, end), start, end)
-                    status = "ok"
-                    if not df.empty:
-                        break
-                except Exception as e:  # network errors etc.; retry
-                    status = f"error: {e}"
-                time.sleep(2 * (attempt + 1))  # retry errors and empty results (Yahoo is flaky)
+                    status = "ok" if not df.empty else "empty"
+                except Exception as e:  # network errors etc.
+                    status = f"error: {str(e).splitlines()[0][:120]}"
+                if status == "ok":
+                    break
+                if attempt + 1 < ATTEMPTS:  # Yahoo is flaky: retry errors and empty results
+                    reason = "no data" if status == "empty" else status
+                    print(f"retry {attempt + 1}/{ATTEMPTS - 1} ({reason}) ...", end=" ", flush=True)
+                    time.sleep(2 * (attempt + 1))
             if df.empty:
-                status = status if status != "ok" else "empty"
-                print(status)
+                print(f"FAILED: {status}")
             else:
                 status = "ok"
                 df.to_csv(out_dir / f"{safe_name(ticker)}.csv", float_format="%.6f")

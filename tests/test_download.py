@@ -172,3 +172,33 @@ def test_full_run_keeps_reserved_folders(fake_env):
     (ndx / "AAPL.csv").write_text("date,close,adj_close\n")
     assert download.main(["--config", str(cfg)]) == 0
     assert (ndx / "AAPL.csv").exists()
+
+
+def test_fetch_yahoo_keeps_yfinance_noise_quiet(monkeypatch, capsys):
+    class NoisyTicker:
+        def __init__(self, ticker):
+            pass
+
+        def history(self, **kwargs):
+            print("$MSFT: possibly delisted; no price data found")
+            print("Cookie/crumb fetch failed", file=sys.stderr)
+            return pd.DataFrame()
+
+    monkeypatch.setitem(sys.modules, "yfinance", types.SimpleNamespace(Ticker=NoisyTicker))
+    assert download.fetch_yahoo("MSFT", None, None).empty
+    out = capsys.readouterr()
+    assert out.out == "" and out.err == ""
+
+
+def test_download_reports_retries_and_failures(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(download, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(download.time, "sleep", lambda s: None)
+
+    def always_fails(t, s, e):
+        raise ConnectionError("Yahoo is down\nsecond line")
+
+    manifest = download.download({"etfs": {"AAA": "Fund A"}}, None, None, fetcher=always_fails, pause=0)
+    out = capsys.readouterr().out
+    assert "retry 1/2 (error: Yahoo is down)" in out and "retry 2/2" in out
+    assert "FAILED: error: Yahoo is down" in out and "second line" not in out
+    assert manifest.loc[0, "status"] == "error: Yahoo is down"

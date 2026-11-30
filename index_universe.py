@@ -17,7 +17,8 @@ Output in data/<index>/:
     top20.csv        per report date: the top companies with their Yahoo ticker; companies
                      without usable prices are listed with included=False and the next ranks
                      fill in
-    prices/<t>.csv   daily closes from Yahoo Finance (date, close, adj_close)
+    prices/<t>.csv   daily closes from Yahoo Finance (date, close, adj_close), up to the latest
+                     completed US trading session (never an unfinished intraday price)
     manifest.csv     download status of every price file
 
 Rankings use ETF holding values, i.e. index weights. The S&P 500 is float-adjusted market-cap
@@ -38,6 +39,7 @@ import pandas as pd
 
 import download
 import edgar
+import market_calendar
 
 INDEXES = {
     "ndx": {
@@ -366,12 +368,15 @@ def load_prices(index: str, tickers) -> pd.DataFrame:
     return pd.DataFrame(out).sort_index()
 
 
-def download_prices(index: str, tickers: dict[str, str]) -> pd.DataFrame:
-    """Download into data/<index>/prices/ by pointing download.py at data/<index> for the call."""
+def download_prices(index: str, tickers: dict[str, str], end: str | None = None) -> pd.DataFrame:
+    """Download into data/<index>/prices/ by pointing download.py at data/<index> for the call.
+    Prices stop at `end` (default: the latest completed US trading session), so a download
+    during market hours never stores an unfinished intraday price."""
+    end = end or market_calendar.last_completed_session().strftime("%Y-%m-%d")
     saved = download.DATA_DIR
     try:
         download.DATA_DIR = index_dir(index)
-        return download.download({"prices": tickers}, None, None, pause=0.3)
+        return download.download({"prices": tickers}, None, end, pause=0.3)
     finally:
         download.DATA_DIR = saved
 

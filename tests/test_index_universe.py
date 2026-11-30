@@ -9,6 +9,7 @@ import download
 import edgar
 import index_backtest
 import index_universe
+import market_calendar
 
 # ---- edgar.py ----
 
@@ -256,3 +257,76 @@ def test_unknown_index():
 def test_gaps_table_without_gaps():
     top = pd.DataFrame({"report_date": ["2020-09-30"], "company": ["A"], "ticker": ["AAA"], "rank": [1], "included": [True]})
     assert index_backtest.gaps_table(top).startswith("None")
+
+
+# ---- index_backtest.py --picks ----
+
+
+def test_resolve_presets_only():
+    assert index_backtest.resolve("C") == ("blend", {"lookbacks": "63/126/252", "k": 2, "freq": "W"})
+    assert index_backtest.resolve("A") == ("momentum", {"lookback": 252, "k": 1, "freq": "W"})
+    with pytest.raises(SystemExit):
+        index_backtest.resolve("momentum")  # kinds with untested parameters are not offered
+
+
+def test_results_table_uses_the_presets(fake_index_data):
+    top, closes, member, _ = index_backtest.load("ndx")
+    built = index_backtest.strategies(closes, member, "2019-01-02")
+    assert list(built) == [label for label, _, _ in index_backtest.PRESETS.values()]
+
+
+def test_picks_match_the_strategy_weights(fake_index_data):
+    top, closes, member, _ = index_backtest.load("ndx")
+    res = index_backtest.picks("A", closes, member, "2019-01-02")
+    last = closes.index[-1]
+    members = list(member.columns[member.loc[last]])
+    ret = (closes[members].iloc[-1] / closes[members].shift(252).iloc[-1]).sort_values(ascending=False)
+    assert list(res["holdings"].index) == [ret.index[0]]
+    assert res["ranking"].index[0] == ret.index[0]
+    res = index_backtest.picks("C", closes, member, "2019-01-02")
+    assert len(res["holdings"]) == 2 and res["holdings"].sum() == pytest.approx(1.0)
+    assert list(res["holdings"].sort_index().index) == sorted(res["ranking"].index[:2])
+
+
+def fake_last_close(monkeypatch, day):
+    """Pretend the latest completed trading session is `day`."""
+    monkeypatch.setattr(market_calendar, "last_completed_session", lambda now=None: pd.Timestamp(day))
+
+
+def test_picks_cli(fake_index_data, monkeypatch, capsys):
+    top, closes, member, _ = index_backtest.load("ndx")
+    fake_last_close(monkeypatch, closes.index[-1])
+    assert index_backtest.main(["--index", "ndx", "--picks", "point-in-time-C"]) == 0
+    out = capsys.readouterr().out
+    assert "C: blended momentum 3/6/12 months, top 2, weekly" in out
+    assert "Holdings after the" in out and "Ranking on the latest close" in out and "Not investment advice" in out
+
+
+@pytest.mark.parametrize("args", [["--picks"], ["--picks", "C"], ["--picks", "rotation"]])
+def test_picks_needs_the_full_strategy_name(fake_index_data, args):
+    with pytest.raises(SystemExit):
+        index_backtest.main(["--index", "ndx", *args])
+
+
+def test_picks_refuses_old_prices(fake_index_data, monkeypatch):
+    top, closes, member, _ = index_backtest.load("ndx")
+    fake_last_close(monkeypatch, closes.index[-1] + pd.Timedelta(days=7))
+    with pytest.raises(SystemExit, match="not up to date"):
+        index_backtest.main(["--index", "ndx", "--picks", "point-in-time-C"])
+
+
+def test_picks_refuses_intraday_prices(fake_index_data, monkeypatch):
+    top, closes, member, _ = index_backtest.load("ndx")
+    fake_last_close(monkeypatch, closes.index[-2])
+    with pytest.raises(SystemExit, match="Unfinished intraday prices"):
+        index_backtest.main(["--index", "ndx", "--picks", "point-in-time-C"])
+
+
+def test_download_prices_stops_at_the_last_completed_session(tmp_path, monkeypatch):
+    monkeypatch.setattr(download, "DATA_DIR", tmp_path)
+    fake_last_close(monkeypatch, "2026-11-27")
+    seen = {}
+    monkeypatch.setattr(download, "download", lambda cats, start, end, pause: seen.update(end=end) or pd.DataFrame())
+    index_universe.download_prices("ndx", {"AAA": "A"})
+    assert seen["end"] == "2026-11-27"
+    assert download.DATA_DIR == tmp_path  # restored afterwards
