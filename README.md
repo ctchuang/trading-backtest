@@ -354,6 +354,7 @@ uv run index_backtest.py --index spx --readme README.md
 
 How the universes are built:
 
+- EDGAR responses are cached in `data/edgar_cache/`: filed reports for good, the ETF's list of filings for one day, so a new annual report is picked up by the next run.
 - The ETF's annual report lists every holding with its market value on September 30. The ETF holds the index at index weights, so ranking its holdings gives the index's largest members. Share classes of one company (e.g. Alphabet A and C, Berkshire A and B) are combined.
 - Holding names are mapped to Yahoo tickers in `index_universe.py` (`MAP`), including renames (Facebook → META, priceline → BKNG, Wal-Mart → WMT) and listings whose ticker now belongs to a different company (the old Dell and News Corp), which are treated as unavailable. A holding that ranks high enough to be picked but is not in `MAP` stops the build with an error, so no large company is dropped silently.
 - Companies without usable Yahoo prices (acquired, taken private or bankrupt) are left out and the next ranks fill in; the generated blocks list every gap. Yahoo's `adj_close` handles spin-offs correctly for the S&P names checked (e.g. Altria / Philip Morris, AT&T / WBD, GE / GE HealthCare / GE Vernova).

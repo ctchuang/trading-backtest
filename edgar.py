@@ -18,6 +18,7 @@ from pathlib import Path
 import download
 
 MIN_INTERVAL = 0.15  # seconds between requests
+ONE_DAY = 24 * 60 * 60
 _last_request = 0.0
 
 
@@ -32,10 +33,12 @@ def user_agent() -> str:
     return agent
 
 
-def get(url: str, opener=urllib.request.urlopen) -> bytes:
-    """Return the body of `url`, from the cache when available."""
+def get(url: str, opener=urllib.request.urlopen, max_age: float | None = None) -> bytes:
+    """Return the body of `url`, from the cache when available. Filed documents never change and
+    are cached for good; pass `max_age` (seconds) for pages that do change, such as a fund's
+    list of filings, so a new filing shows up."""
     path = cache_dir() / hashlib.sha1(url.encode()).hexdigest()
-    if path.exists():
+    if path.exists() and (max_age is None or time.time() - path.stat().st_mtime < max_age):
         return path.read_bytes()
     global _last_request
     time.sleep(max(0.0, MIN_INTERVAL - (time.time() - _last_request)))

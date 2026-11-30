@@ -215,7 +215,8 @@ def reports(index: str) -> list[dict]:
     SPY's filings are dated by filing date (Oct-Dec filings are the Sept 30 annual report),
     because one of them carries the wrong report date on EDGAR."""
     cfg = INDEXES[index]
-    sub = json.loads(edgar.get(f"https://data.sec.gov/submissions/CIK{int(cfg['cik']):010d}.json"))
+    # The filing list changes when a new report is filed, so it is refreshed daily.
+    sub = json.loads(edgar.get(f"https://data.sec.gov/submissions/CIK{int(cfg['cik']):010d}.json", max_age=edgar.ONE_DAY))
     rec = sub["filings"]["recent"]
     out = {}
     for form, filed, report, acc, doc in zip(

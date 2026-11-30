@@ -1,5 +1,6 @@
 import gzip
 import json
+import os
 
 import numpy as np
 import pandas as pd
@@ -49,6 +50,24 @@ def test_edgar_sends_user_agent_and_caches(tmp_path, monkeypatch):
     assert edgar.get("https://example.com/x", opener=opener) == b"hello"
     assert edgar.get("https://example.com/x", opener=opener) == b"hello"
     assert calls == ["test-agent contact@example.com"]  # second call served from the cache
+
+
+def test_edgar_refreshes_expired_pages(tmp_path, monkeypatch):
+    monkeypatch.setattr(download, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(edgar, "MIN_INTERVAL", 0.0)
+    monkeypatch.setenv("SEC_USER_AGENT", "test-agent contact@example.com")
+    bodies = iter([b"old list", b"new list"])
+
+    def opener(req, timeout):
+        return FakeResponse(next(bodies))
+
+    assert edgar.get("https://example.com/list", opener=opener, max_age=edgar.ONE_DAY) == b"old list"
+    assert edgar.get("https://example.com/list", opener=opener, max_age=edgar.ONE_DAY) == b"old list"  # still fresh
+    path = next(edgar.cache_dir().iterdir())
+    two_days_ago = path.stat().st_mtime - 2 * edgar.ONE_DAY
+    os.utime(path, (two_days_ago, two_days_ago))
+    assert edgar.get("https://example.com/list", opener=opener, max_age=edgar.ONE_DAY) == b"new list"
+    assert edgar.get("https://example.com/list", opener=opener) == b"new list"  # no max_age: cached for good
 
 
 # ---- index_universe.py: parsing ----
@@ -156,7 +175,7 @@ def test_reports_lists_annual_reports(tmp_path, monkeypatch):
             }
         }
     }
-    monkeypatch.setattr(edgar, "get", lambda url: json.dumps(sub).encode())
+    monkeypatch.setattr(edgar, "get", lambda url, max_age=None: json.dumps(sub).encode())
     r = index_universe.reports("ndx")
     assert [x["report_date"] for x in r] == ["2020-09-30", "2021-09-30"]
     assert r[0]["url"].endswith("/1067839/000120000002/d.htm")
@@ -243,7 +262,7 @@ def test_spy_reports_are_dated_by_filing_date(monkeypatch):
             }
         }
     }
-    monkeypatch.setattr(edgar, "get", lambda url: json.dumps(sub).encode())
+    monkeypatch.setattr(edgar, "get", lambda url, max_age=None: json.dumps(sub).encode())
     r = index_universe.reports("spx")
     assert [x["report_date"] for x in r] == ["2013-09-30", "2014-09-30", "2015-09-30"]
     assert r[1]["url"].endswith("/884394/c3/z.htm")
