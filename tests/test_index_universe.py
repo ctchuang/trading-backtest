@@ -214,11 +214,12 @@ def test_index_backtest_end_to_end(fake_index_data, capsys):
     readme.write_text(f"Intro\n{start}\nPLACEHOLDER\n{end}\nTail\n")
     assert index_backtest.main(["--index", "ndx", "--start", "2019-01-02", "--readme", str(readme)]) == 0
     out = capsys.readouterr().out
-    assert "C: blended momentum 3/6/12 months, top 2, weekly" in out and "QQQ buy-and-hold (Nasdaq-100)" in out
+    assert "C: blended momentum 3/6/12 months, top 4, weekly" in out and "QQQ buy-and-hold (Nasdaq-100)" in out
     text = readme.read_text()
     assert "PLACEHOLDER" not in text and text.startswith("Intro") and text.endswith("Tail\n")
     assert "| 2018-09-30 | Gone (3) | CCC (4) |" in text
     assert "Momentum robustness" in text
+    assert "Strategy C by number of stocks held (C uses 4)" in text
 
 
 TEXT_REPORT = """
@@ -282,7 +283,7 @@ def test_gaps_table_without_gaps():
 
 
 def test_resolve_presets_only():
-    assert index_backtest.resolve("C") == ("blend", {"lookbacks": "63/126/252", "k": 2, "freq": "W"})
+    assert index_backtest.resolve("C") == ("blend", {"lookbacks": "63/126/252", "k": 4, "freq": "W"})
     assert index_backtest.resolve("A") == ("momentum", {"lookback": 252, "k": 1, "freq": "W"})
     with pytest.raises(SystemExit):
         index_backtest.resolve("momentum")  # kinds with untested parameters are not offered
@@ -303,8 +304,8 @@ def test_picks_match_the_strategy_weights(fake_index_data):
     assert list(res["holdings"].index) == [ret.index[0]]
     assert res["ranking"].index[0] == ret.index[0]
     res = index_backtest.picks("C", closes, member, "2019-01-02")
-    assert len(res["holdings"]) == 2 and res["holdings"].sum() == pytest.approx(1.0)
-    assert list(res["holdings"].sort_index().index) == sorted(res["ranking"].index[:2])
+    assert len(res["holdings"]) == 3 and res["holdings"].sum() == pytest.approx(0.75)  # 3 members in the fake list: 1 slot in cash
+    assert list(res["holdings"].sort_index().index) == sorted(res["ranking"].index[:3])
 
 
 def fake_last_close(monkeypatch, day):
@@ -317,7 +318,7 @@ def test_picks_cli(fake_index_data, monkeypatch, capsys):
     fake_last_close(monkeypatch, closes.index[-1])
     assert index_backtest.main(["--index", "ndx", "--picks", "point-in-time-C"]) == 0
     out = capsys.readouterr().out
-    assert "C: blended momentum 3/6/12 months, top 2, weekly" in out
+    assert "C: blended momentum 3/6/12 months, top 4, weekly" in out
     assert "Holdings after the" in out and "Ranking on the latest close" in out and "Not investment advice" in out
 
 

@@ -67,7 +67,9 @@ PRESETS = {
     "rotation": ("Rotation, SMA 150 (switch on every buy signal)", "rotation", {}),
     "A": ("A: momentum 12 months, top 1, weekly", "momentum", {}),
     "B": ("B: blended momentum 3/6/12 months, top 1, weekly", "blend", {"k": 1}),
-    "C": ("C: blended momentum 3/6/12 months, top 2, weekly", "blend", {"k": 2}),
+    # C held 2 stocks until a holding-count sweep (see c_by_holdings) showed 3-5 holdings with a
+    # clearly higher Sharpe ratio and smaller event losses on the Nasdaq-100 at about the same return.
+    "C": ("C: blended momentum 3/6/12 months, top 4, weekly", "blend", {"k": 4}),
     "equal": ("Equal weight top 20, monthly", "equal", {}),
 }
 
@@ -237,6 +239,19 @@ def momentum_grid(closes, member, start, end=None) -> pd.DataFrame:
     return pd.DataFrame(rows).pivot_table(index=["rebalance", "lookback"], columns="k", values="cagr_%", sort=False)
 
 
+C_HOLDINGS = (1, 2, 3, 4, 5, 6, 8, 10)
+
+
+def c_by_holdings(closes, member, start, end=None, holdings=C_HOLDINGS) -> pd.DataFrame:
+    """Strategy C (blended 3/6/12-month momentum, weekly) holding k stocks, for each k."""
+    rows = {}
+    for k in holdings:
+        eq = portfolio.run_weights(closes, portfolio.blend_momentum(closes, member, k=k, freq="W"), start, end)["equity"]
+        p = performance(eq)
+        rows[k] = {"cagr_%": p["cagr_%"], "mdd_%": p["mdd_%"], "vol_%": p["vol_%"], "sharpe": p["sharpe"]}
+    return pd.DataFrame(rows).T
+
+
 def rotation_windows(closes, member, start, end=None, windows=(50, 100, 125, 150, 175, 200)) -> pd.Series:
     out = {}
     for win in windows:
@@ -261,7 +276,15 @@ def gaps_table(top: pd.DataFrame) -> str:
     return "\n".join(lines)
 
 
-def markdown(table: pd.DataFrame, grid: pd.DataFrame, windows: pd.Series, top: pd.DataFrame, dates, index: str = "ndx") -> str:
+def markdown(
+    table: pd.DataFrame,
+    grid: pd.DataFrame,
+    windows: pd.Series,
+    top: pd.DataFrame,
+    dates,
+    index: str = "ndx",
+    by_k: pd.DataFrame | None = None,
+) -> str:
     def pct(x, d=1):
         return "" if pd.isna(x) else f"{x:,.{d}f}%"
 
@@ -283,6 +306,14 @@ def markdown(table: pd.DataFrame, grid: pd.DataFrame, windows: pd.Series, top: p
     lines.append("|---|---|" + "---|" * len(ks))
     for (freq, lb), r in grid.iterrows():
         lines.append(f"| {freq} | {lb} | " + " | ".join(pct(v) for v in r) + " |")
+    if by_k is not None:
+        lines += ["", "Strategy C by number of stocks held (C uses 4):", ""]
+        lines.append("| Stocks held | " + " | ".join(str(k) for k in by_k.index) + " |")
+        lines.append("|---|" + "---|" * len(by_k))
+        lines.append("| CAGR | " + " | ".join(pct(v) for v in by_k["cagr_%"]) + " |")
+        lines.append("| Max drawdown | " + " | ".join(pct(v, 0) for v in by_k["mdd_%"]) + " |")
+        lines.append("| Volatility | " + " | ".join(pct(v, 0) for v in by_k["vol_%"]) + " |")
+        lines.append("| Sharpe | " + " | ".join(f"{v:.2f}" for v in by_k["sharpe"]) + " |")
     lines += ["", "Rotation by SMA window, CAGR: " + ", ".join(f"{w} days {pct(v)}" for w, v in windows.items()) + "."]
     lines += [
         "",
@@ -326,16 +357,19 @@ def main(argv=None) -> int:
     table = run_all(closes, member, benchmark, args.start, args.end, f"{cfg['benchmark']} buy-and-hold ({cfg['name']})")
     grid = momentum_grid(closes, member, args.start, args.end)
     windows = rotation_windows(closes, member, args.start, args.end)
+    by_k = c_by_holdings(closes, member, args.start, args.end)
     window = closes.loc[args.start : args.end] if args.end else closes.loc[args.start :]
 
     with pd.option_context("display.width", 220, "display.float_format", "{:,.2f}".format):
         print(table.to_string(na_rep=""))
         print("\nMomentum CAGR % by lookback and stocks held:")
         print(grid.to_string())
+        print("\nStrategy C by number of stocks held:")
+        print(by_k.to_string())
         print("\nRotation CAGR % by SMA window:", windows.round(1).to_dict())
     if args.readme:
         path = Path(args.readme)
-        block = markdown(table, grid, windows, top, window.index, args.index)
+        block = markdown(table, grid, windows, top, window.index, args.index, by_k)
         path.write_text(replace_block(path.read_text(encoding="utf-8"), block, *marks(args.index)), encoding="utf-8")
         print(f"\nUpdated {path}")
     return 0
